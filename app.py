@@ -51,6 +51,7 @@ if st.session_state.get("connected", False):
         st.success("Sahi API Connected Successfully!")
 
         instruments = api.get_instruments()
+        st.write("Instrument Sample:", instruments[:3])
 
         market = st.selectbox(
             "Market चुनें",
