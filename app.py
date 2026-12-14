@@ -9,9 +9,9 @@ from zoneinfo import ZoneInfo
 from sahiapi import SahiAPI
 
 
-# ==========================================
-# MS AI - PAPER SIGNAL DASHBOARD
-# ==========================================
+# =========================================
+# MS AI - PAPER TRADING SIGNAL DASHBOARD
+# =========================================
 
 st.set_page_config(
     page_title="MS AI Trading",
@@ -20,18 +20,18 @@ st.set_page_config(
 
 IST = ZoneInfo("Asia/Kolkata")
 
-st.title("🚀 MS AI – Trading Signal Dashboard")
+st.title("🚀 MS AI – Trading Dashboard")
 st.caption("NIFTY 50 | SENSEX | CE / PE")
 
 st.warning(
-    "PAPER TEST ONLY: यह सिस्टम केवल Signal देगा। "
-    "कोई वास्तविक BUY/SELL Order नहीं लगाएगा।"
+    "PAPER TEST ONLY: MS AI केवल Signal देगा। "
+    "कोई वास्तविक BUY या SELL Order नहीं लगाएगा।"
 )
 
 
-# ==========================================
+# =========================================
 # TRADING RULES
-# ==========================================
+# =========================================
 
 st.subheader("Trading Rules")
 
@@ -42,9 +42,9 @@ c2.metric("Target 1", "+20 Points")
 c3.metric("Target 2", "+30 Points")
 
 
-# ==========================================
-# API CONNECTION
-# ==========================================
+# =========================================
+# SAI API CONNECTION
+# =========================================
 
 @st.cache_resource
 def connect_sahi(key_id, secret):
@@ -57,12 +57,13 @@ def connect_sahi(key_id, secret):
 def rupees(value):
     if value is None:
         return None
+
     return float(value) / 100
 
 
-# ==========================================
+# =========================================
 # FIND INDEX
-# ==========================================
+# =========================================
 
 def find_index(instruments, market):
 
@@ -73,17 +74,20 @@ def find_index(instruments, market):
         target_id = "736320"
         target_name = "sensex"
 
-    return [
+    matches = [
         row for row in instruments
         if str(row.get("id")) == target_id
-        and str(row.get("company_name", "")).strip().lower()
-        == target_name
+        and str(
+            row.get("company_name", "")
+        ).strip().lower() == target_name
     ]
 
+    return matches
 
-# ==========================================
-# GET CANDLES
-# ==========================================
+
+# =========================================
+# GET CANDLE DATA
+# =========================================
 
 def get_candles_df(api, instrument_id, interval):
 
@@ -121,26 +125,46 @@ def get_candles_df(api, instrument_id, interval):
         ]
     )
 
-    df["Time"] = pd.to_numeric(
-        df["Time"], errors="coerce"
-    )
-
     for col in [
-        "Open", "High", "Low", "Close", "Volume"
+        "Time",
+        "Open",
+        "High",
+        "Low",
+        "Close",
+        "Volume"
     ]:
         df[col] = pd.to_numeric(
-            df[col], errors="coerce"
+            df[col],
+            errors="coerce"
         )
 
     df = df.dropna(
-        subset=["Time", "Open", "High", "Low", "Close"]
+        subset=[
+            "Time",
+            "Open",
+            "High",
+            "Low",
+            "Close"
+        ]
     )
 
-    df = df.sort_values("Time").reset_index(drop=True)
+    df = df.sort_values(
+        "Time"
+    ).reset_index(drop=True)
 
-    for col in ["Open", "High", "Low", "Close"]:
+    if df.empty:
+        return None
+
+    # Sahi candle prices are converted from paise
+    for col in [
+        "Open",
+        "High",
+        "Low",
+        "Close"
+    ]:
         df[col] = df[col] / 100
 
+    # EMA 9 and EMA 20
     df["EMA9"] = df["Close"].ewm(
         span=9,
         adjust=False
@@ -151,6 +175,7 @@ def get_candles_df(api, instrument_id, interval):
         adjust=False
     ).mean()
 
+    # Convert candle time to Indian time
     df["DateTime"] = pd.to_datetime(
         df["Time"],
         unit="ms",
@@ -160,9 +185,9 @@ def get_candles_df(api, instrument_id, interval):
     return df
 
 
-# ==========================================
-# DATA FRESHNESS
-# ==========================================
+# =========================================
+# CHECK DATA FRESHNESS
+# =========================================
 
 def fresh_data(timestamp, max_age=600000):
 
@@ -170,15 +195,20 @@ def fresh_data(timestamp, max_age=600000):
         return False
 
     try:
-        age = int(time.time() * 1000) - int(timestamp)
+        age = (
+            int(time.time() * 1000)
+            - int(timestamp)
+        )
+
         return 0 <= age <= max_age
+
     except Exception:
         return False
 
 
-# ==========================================
-# MARKET HOURS
-# ==========================================
+# =========================================
+# MARKET TIME CHECK
+# =========================================
 
 def market_is_open():
 
@@ -194,20 +224,23 @@ def market_is_open():
     )
 
 
-# ==========================================
-# CANDLESTICK CHART
-# ==========================================
+# =========================================
+# DRAW CANDLESTICK CHART
+# =========================================
 
-def show_chart(df, title, signal_marker=None):
+def show_chart(df, chart_title, marker=None):
 
     if df is None or df.empty:
-        st.warning(title + " का Chart Data उपलब्ध नहीं है।")
+        st.warning(
+            chart_title + " का Data उपलब्ध नहीं है।"
+        )
         return
 
     chart_df = df.tail(150)
 
     fig = go.Figure()
 
+    # Candlestick
     fig.add_trace(
         go.Candlestick(
             x=chart_df["DateTime"],
@@ -219,6 +252,7 @@ def show_chart(df, title, signal_marker=None):
         )
     )
 
+    # EMA 9
     fig.add_trace(
         go.Scatter(
             x=chart_df["DateTime"],
@@ -229,6 +263,7 @@ def show_chart(df, title, signal_marker=None):
         )
     )
 
+    # EMA 20
     fig.add_trace(
         go.Scatter(
             x=chart_df["DateTime"],
@@ -239,27 +274,35 @@ def show_chart(df, title, signal_marker=None):
         )
     )
 
-    if signal_marker:
+    # Signal marker
+    if marker:
+
+        last_candle = chart_df.iloc[-1]
 
         fig.add_trace(
             go.Scatter(
-                x=[chart_df.iloc[-1]["DateTime"]],
-                y=[chart_df.iloc[-1]["Close"]],
+                x=[last_candle["DateTime"]],
+                y=[last_candle["Close"]],
                 mode="markers+text",
                 name="Paper Signal",
-                text=[signal_marker],
+                text=[marker],
                 textposition="top center",
-                marker=dict(size=14, symbol="star")
+                marker=dict(
+                    size=14,
+                    symbol="star"
+                )
             )
         )
 
     fig.update_layout(
-        title=title,
+        title=chart_title,
         xaxis_title="Time",
-        yaxis_title="Index Price",
-        height=500,
+        yaxis_title="Price",
+        height=480,
         xaxis_rangeslider_visible=False,
-        legend=dict(orientation="h")
+        legend=dict(
+            orientation="h"
+        )
     )
 
     st.plotly_chart(
@@ -268,9 +311,9 @@ def show_chart(df, title, signal_marker=None):
     )
 
 
-# ==========================================
-# SESSION DATA
-# ==========================================
+# =========================================
+# SESSION STATE
+# =========================================
 
 if "connected" not in st.session_state:
     st.session_state.connected = False
@@ -282,39 +325,58 @@ if "last_signal" not in st.session_state:
     st.session_state.last_signal = None
 
 
-# ==========================================
+# =========================================
 # CONNECT BUTTON
-# ==========================================
+# =========================================
 
 if st.button("Connect to Sahi"):
 
     st.session_state.connected = True
 
 
+# =========================================
+# MAIN DASHBOARD
+# =========================================
+
 if st.session_state.connected:
 
     try:
 
+        # Read private credentials from Streamlit Secrets
         key_id = st.secrets["SAHI_API_KEY_ID"]
         secret = st.secrets["SAHI_API_SECRET"]
 
-        api = connect_sahi(key_id, secret)
+        api = connect_sahi(
+            key_id,
+            secret
+        )
 
-        st.success("Sahi API Connected Successfully!")
+        st.success(
+            "Sahi API Connected Successfully!"
+        )
 
         instruments = api.get_instruments()
+
+        # =================================
+        # MARKET SELECTION
+        # =================================
 
         market = st.selectbox(
             "Market चुनें",
             ["NIFTY 50", "SENSEX"]
         )
 
-        matches = find_index(instruments, market)
+        matches = find_index(
+            instruments,
+            market
+        )
 
         if len(matches) != 1:
+
             st.error(
                 market + " का सही Index रिकॉर्ड नहीं मिला।"
             )
+
             st.stop()
 
         index_row = matches[0]
@@ -327,9 +389,9 @@ if st.session_state.connected:
             + str(index_id)
         )
 
-        # ==================================
-        # LIVE INDEX PRICE
-        # ==================================
+        # =================================
+        # INDEX LIVE PRICE
+        # =================================
 
         quote_data = api.get_quotes(index_id)
 
@@ -337,7 +399,10 @@ if st.session_state.connected:
             "data", {}
         ).get(str(index_id))
 
-        if quote and quote.get("last_trade_price") is not None:
+        if (
+            quote
+            and quote.get("last_trade_price") is not None
+        ):
 
             st.metric(
                 market + " Latest Price",
@@ -345,22 +410,27 @@ if st.session_state.connected:
             )
 
         else:
-            st.warning("Index Price उपलब्ध नहीं है।")
 
+            st.warning(
+                "Index Price उपलब्ध नहीं है।"
+            )
 
-        # ==================================
-        # 5 MINUTE AND 15 MINUTE DATA
-        # ==================================
+        # =================================
+        # LOAD 5M AND 15M CANDLES
+        # =================================
 
         st.divider()
-        st.header("📊 Live Charts")
+
+        st.header("📊 Live Market Charts")
 
         st.info(
-            "15 मिनट = Trend Confirmation | "
-            "5 मिनट = Entry Signal"
+            "15 Minute = Trend Confirmation | "
+            "5 Minute = Entry Signal"
         )
 
-        with st.spinner("5 मिनट और 15 मिनट का Data लोड हो रहा है..."):
+        with st.spinner(
+            "5 मिनट और 15 मिनट का Data लोड हो रहा है..."
+        ):
 
             df_5m = get_candles_df(
                 api,
@@ -375,85 +445,140 @@ if st.session_state.connected:
             )
 
         if df_5m is None or len(df_5m) < 20:
-            st.warning("5 मिनट का पर्याप्त Candle Data नहीं मिला।")
+
+            st.warning(
+                "5 मिनट के EMA के लिए पर्याप्त Candle Data नहीं मिला।"
+            )
+
             st.stop()
 
         if df_15m is None or len(df_15m) < 20:
-            st.warning("15 मिनट का पर्याप्त Candle Data नहीं मिला।")
+
+            st.warning(
+                "15 मिनट के EMA के लिए पर्याप्त Candle Data नहीं मिला।"
+            )
+
             st.stop()
 
         last_5m = df_5m.iloc[-1]
         last_15m = df_15m.iloc[-1]
 
-        # ==================================
-        # EMA DISPLAY
-        # ==================================
+        # =================================
+        # EMA VALUES
+        # =================================
 
         st.subheader("EMA 9 / EMA 20")
 
-        a, b = st.columns(2)
+        col1, col2 = st.columns(2)
 
-        with a:
+        with col1:
+
             st.markdown("### 5 Minute")
+
             st.metric(
                 "EMA 9",
                 f"₹{last_5m['EMA9']:,.2f}"
             )
+
             st.metric(
                 "EMA 20",
                 f"₹{last_5m['EMA20']:,.2f}"
             )
 
-        with b:
+        with col2:
+
             st.markdown("### 15 Minute")
+
             st.metric(
                 "EMA 9",
                 f"₹{last_15m['EMA9']:,.2f}"
             )
+
             st.metric(
                 "EMA 20",
                 f"₹{last_15m['EMA20']:,.2f}"
             )
 
-        # ==================================
+        # =================================
         # TREND STATUS
-        # ==================================
+        # =================================
 
-        trend_15m = "NEUTRAL"
+        bullish_15m = (
+            last_15m["EMA9"] > last_15m["EMA20"]
+            and last_15m["Close"] > last_15m["EMA9"]
+        )
 
-        if last_15m["EMA9"] > last_15m["EMA20"]:
+        bearish_15m = (
+            last_15m["EMA9"] < last_15m["EMA20"]
+            and last_15m["Close"] < last_15m["EMA9"]
+        )
+
+        if bullish_15m:
+
             trend_15m = "BULLISH"
 
-        elif last_15m["EMA9"] < last_15m["EMA20"]:
+            st.success(
+                "15 Minute Trend: BULLISH"
+            )
+
+        elif bearish_15m:
+
             trend_15m = "BEARISH"
 
-        if trend_15m == "BULLISH":
-            st.success("15 Minute Trend: BULLISH")
-
-        elif trend_15m == "BEARISH":
-            st.warning("15 Minute Trend: BEARISH")
+            st.warning(
+                "15 Minute Trend: BEARISH"
+            )
 
         else:
-            st.info("15 Minute Trend: NEUTRAL")
 
-        # ==================================
+            trend_15m = "NEUTRAL"
+
+            st.info(
+                "15 Minute Trend: NEUTRAL"
+            )
+
+        st.caption(
+            "5 Minute Latest Candle: "
+            + str(last_5m["DateTime"])
+        )
+
+        st.caption(
+            "15 Minute Latest Candle: "
+            + str(last_15m["DateTime"])
+        )
+
+        # =================================
         # OPTION EXPIRY
-        # ==================================
+        # =================================
 
         st.divider()
+
         st.subheader("Option Chain – CE / PE")
 
-        expiries_data = api.get_option_expiries(index_id)
-        expiries = expiries_data.get("expiries", [])
+        expiries_data = api.get_option_expiries(
+            index_id
+        )
+
+        expiries = expiries_data.get(
+            "expiries", []
+        )
 
         if not expiries:
-            st.warning("Expiry उपलब्ध नहीं है।")
+
+            st.warning(
+                "Expiry उपलब्ध नहीं है।"
+            )
+
             st.stop()
 
         expiry = st.selectbox(
             "Expiry Date",
             expiries
         )
+
+        # =================================
+        # LOAD OPTION CHAIN
+        # =================================
 
         if st.button("Load Option Chain"):
 
@@ -462,12 +587,19 @@ if st.session_state.connected:
                 expiry
             )
 
-            strikes = chain.get("strikes", [])
-            underlying_price = chain.get("last_price")
+            strikes = chain.get(
+                "strikes", []
+            )
+
+            underlying_price = chain.get(
+                "last_price"
+            )
 
             if not strikes or underlying_price is None:
 
-                st.warning("Option Chain डेटा उपलब्ध नहीं है।")
+                st.warning(
+                    "Option Chain डेटा उपलब्ध नहीं है।"
+                )
 
             else:
 
@@ -489,7 +621,9 @@ if st.session_state.connected:
 
                     rows.append({
 
-                        "Strike": item["strike"] / 100,
+                        "Strike": (
+                            item["strike"] / 100
+                        ),
 
                         "CE Premium": (
                             f"₹{rupees(ce['last_trade_price']):.2f}"
@@ -497,7 +631,9 @@ if st.session_state.connected:
                             else "N/A"
                         ),
 
-                        "CE OI": ce.get("open_interest"),
+                        "CE OI": ce.get(
+                            "open_interest"
+                        ),
 
                         "PE Premium": (
                             f"₹{rupees(pe['last_trade_price']):.2f}"
@@ -505,7 +641,10 @@ if st.session_state.connected:
                             else "N/A"
                         ),
 
-                        "PE OI": pe.get("open_interest")
+                        "PE OI": pe.get(
+                            "open_interest"
+                        )
+
                     })
 
                 st.dataframe(
@@ -514,16 +653,16 @@ if st.session_state.connected:
                     hide_index=True
                 )
 
-
-        # ==================================
-        # SIGNAL SYSTEM
-        # ==================================
+        # =================================
+        # MS AI SIGNAL CHECKER
+        # =================================
 
         st.divider()
+
         st.header("🤖 MS AI Signal System")
 
         st.info(
-            "15 मिनट Trend + 5 मिनट Entry Confirmation"
+            "15 Minute Trend + 5 Minute Entry Confirmation"
         )
 
         if st.button(
@@ -548,29 +687,23 @@ if st.session_state.connected:
                     12 * 60 * 1000
                 ):
 
-                    reason = "5 मिनट का Index Data पुराना है।"
+                    reason = (
+                        "5 Minute Index Candle Data पुराना है।"
+                    )
 
                 elif not fresh_data(
                     last_15m["Time"],
                     22 * 60 * 1000
                 ):
 
-                    reason = "15 मिनट का Index Data पुराना है।"
+                    reason = (
+                        "15 Minute Index Candle Data पुराना है।"
+                    )
 
                 else:
 
-                    # 15 MINUTE TREND
-                    bullish_15m = (
-                        last_15m["EMA9"] > last_15m["EMA20"]
-                        and last_15m["Close"] > last_15m["EMA9"]
-                    )
+                    # 5 MINUTE ENTRY TREND
 
-                    bearish_15m = (
-                        last_15m["EMA9"] < last_15m["EMA20"]
-                        and last_15m["Close"] < last_15m["EMA9"]
-                    )
-
-                    # 5 MINUTE ENTRY
                     bullish_5m = (
                         last_5m["EMA9"] > last_5m["EMA20"]
                         and last_5m["Close"] > last_5m["EMA9"]
@@ -581,17 +714,26 @@ if st.session_state.connected:
                         and last_5m["Close"] < last_5m["EMA9"]
                     )
 
+                    # GET OPTION CHAIN
+
                     chain = api.get_option_chain(
                         index_id,
                         expiry
                     )
 
-                    strikes = chain.get("strikes", [])
-                    atm_price = chain.get("last_price")
+                    strikes = chain.get(
+                        "strikes", []
+                    )
+
+                    atm_price = chain.get(
+                        "last_price"
+                    )
 
                     if not strikes or atm_price is None:
 
-                        reason = "Option Chain उपलब्ध नहीं है।"
+                        reason = (
+                            "Option Chain उपलब्ध नहीं है।"
+                        )
 
                     else:
 
@@ -612,14 +754,34 @@ if st.session_state.connected:
                                 side.lower()
                             ) or {}
 
-                            option_id = leg.get("instrument_id")
-                            premium_raw = leg.get("last_trade_price")
-                            trade_time = leg.get("last_trade_time")
-                            oi = leg.get("open_interest")
-                            prev_oi = leg.get("prev_open_interest")
-                            volume = leg.get("volume_today")
+                            option_id = leg.get(
+                                "instrument_id"
+                            )
 
-                            if not option_id or premium_raw is None:
+                            premium_raw = leg.get(
+                                "last_trade_price"
+                            )
+
+                            trade_time = leg.get(
+                                "last_trade_time"
+                            )
+
+                            oi = leg.get(
+                                "open_interest"
+                            )
+
+                            prev_oi = leg.get(
+                                "prev_open_interest"
+                            )
+
+                            volume = leg.get(
+                                "volume_today"
+                            )
+
+                            if (
+                                not option_id
+                                or premium_raw is None
+                            ):
                                 continue
 
                             if (
@@ -640,10 +802,14 @@ if st.session_state.connected:
                             if not volume or int(volume) <= 0:
                                 continue
 
-                            premium = rupees(premium_raw)
+                            premium = rupees(
+                                premium_raw
+                            )
 
                             if premium is None or premium <= 10:
                                 continue
+
+                            # OPTION 5 MINUTE CANDLES
 
                             option_df = get_candles_df(
                                 api,
@@ -658,6 +824,7 @@ if st.session_state.connected:
                                 continue
 
                             opt_last = option_df.iloc[-1]
+
                             opt_previous = option_df.iloc[-2]
 
                             if not fresh_data(
@@ -666,7 +833,10 @@ if st.session_state.connected:
                             ):
                                 continue
 
-                            if float(opt_last["Volume"]) <= 0:
+                            if (
+                                pd.isna(opt_last["Volume"])
+                                or float(opt_last["Volume"]) <= 0
+                            ):
                                 continue
 
                             option_up = (
@@ -674,106 +844,12 @@ if st.session_state.connected:
                                 and opt_last["Close"] > opt_previous["Close"]
                             )
 
+                            # CE SIGNAL
+
                             if side == "CE":
 
                                 valid = (
                                     bullish_15m
                                     and bullish_5m
                                     and option_up
-                                )
-
-                            else:
-
-                                valid = (
-                                    bearish_15m
-                                    and bearish_5m
-                                    and option_up
-                                )
-
-                            if valid:
-
-                                candidates.append({
-
-                                    "side": side,
-
-                                    "strike": (
-                                        atm_row["strike"] / 100
-                                    ),
-
-                                    "premium": premium
-
-                                })
-
-                        if len(candidates) == 1:
-
-                            chosen = candidates[0]
-
-                            signal = "BUY " + chosen["side"]
-
-                            reason = (
-                                "15 मिनट Trend, 5 मिनट Entry, "
-                                "Option EMA और OI की शर्तें पूरी हुईं।"
-                            )
-
-                        elif len(candidates) > 1:
-
-                            reason = (
-                                "एक से अधिक संकेत मिले। इसलिए NO TRADE।"
-                            )
-
-                        else:
-
-                            reason = (
-                                "Trend, Entry, Premium, OI और Fresh Data "
-                                "की सभी शर्तें पूरी नहीं हुईं।"
-                            )
-
-            except Exception as e:
-
-                reason = (
-                    "Signal जाँच में API समस्या: " + str(e)
-                )
-
-            entry = None
-            sl = None
-            target1 = None
-            target2 = None
-            strike_value = None
-
-            if chosen:
-
-                entry = chosen["premium"]
-                strike_value = chosen["strike"]
-
-                sl = round(entry - 10, 2)
-                target1 = round(entry + 20, 2)
-                target2 = round(entry + 30, 2)
-
-            record = {
-
-                "Time": datetime.now(IST).strftime(
-                    "%d-%m-%Y %H:%M:%S"
-                ),
-
-                "Market": market,
-                "Expiry": expiry,
-                "Signal": signal,
-                "Strike": strike_value,
-                "Entry": entry,
-                "Stop Loss": sl,
-                "Target 1": target1,
-                "Target 2": target2,
-                "Reason": reason
-
-            }
-
-            st.session_state.signal_log.append(record)
-
-            st.session_state.last_signal = {
-
-                "market": market,
-                "signal": signal if chosen else None
-
-            }
-
-        
+                      
