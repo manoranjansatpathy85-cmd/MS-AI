@@ -51,7 +51,23 @@ if st.session_state.get("connected", False):
         st.success("Sahi API Connected Successfully!")
 
         instruments = api.get_instruments()
-        st.write("Instrument Sample:", instruments[:3])
+        matches = []
+
+for row in instruments:
+    name = str(row.get("company_name", "")).lower()
+    symbol = str(row.get("symbol", "")).lower()
+
+    if "nifty 50" in name or "sensex" in name or "nifty 50" in symbol or "sensex" in symbol:
+        matches.append({
+            "id": row.get("id"),
+            "symbol": row.get("symbol"),
+            "company_name": row.get("company_name"),
+            "exchange": row.get("exchange"),
+            "segment": row.get("segment"),
+            "instrument_type": row.get("instrument_type")
+        })
+
+st.write("NIFTY / SENSEX Instruments:", matches)
 
         market = st.selectbox(
             "Market चुनें",
