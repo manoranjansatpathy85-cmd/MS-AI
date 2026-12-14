@@ -1,5 +1,6 @@
+
 import streamlit as st
-from datetime import datetime
+import requests
 
 st.set_page_config(
     page_title="MS AI Trading",
@@ -9,43 +10,48 @@ st.set_page_config(
 
 st.title("📈 MS AI")
 st.subheader("Indian Market Intelligence System")
-
-st.caption("NIFTY 50 | SENSEX | CE | PE")
-
-col1, col2 = st.columns(2)
-
-with col1:
-    st.metric("NIFTY 50", "Demo Mode", "Live data pending")
-
-with col2:
-    st.metric("SENSEX", "Demo Mode", "Live data pending")
+st.write("NIFTY 50 | SENSEX | CE | PE")
 
 st.divider()
 
-st.subheader("Trading Signal")
+st.subheader("Sahi API Connection")
 
-market = st.selectbox(
-    "Select Market",
-    ["NIFTY 50", "SENSEX"]
-)
+if st.button("Connect to Sahi"):
+    try:
+        key_id = st.secrets["SAHI_API_KEY_ID"]
+        secret = st.secrets["SAHI_API_SECRET"]
 
-option = st.selectbox(
-    "Option Type",
-    ["CE", "PE"]
-)
+        response = requests.post(
+            "https://apis.sahi.com/api/v1/apikeys/token",
+            json={
+                "key_id": key_id,
+                "secret": secret,
+                "scopes": ["marketdata.read"]
+            },
+            timeout=20
+        )
 
-st.info("Waiting for live market data...")
+        if response.status_code == 200:
+            data = response.json()
+            if data.get("access_token"):
+                st.success("Sahi API Connected Successfully!")
+                st.write("Market data permission:", data.get("scope"))
+                st.write("Token expiry:", data.get("expires_at"))
+            else:
+                st.error("Access token not received.")
+        else:
+            st.error("Connection failed. Please check API approval and credentials.")
 
-st.subheader("Risk Management")
+    except Exception as e:
+        st.error("Connection error: " + str(e))
 
+st.divider()
+
+st.subheader("Trading Rules")
 st.write("Stop Loss: 10 Premium Points")
-st.write("Target 1: +20 Premium Points")
-st.write("Target 2: +30 Premium Points")
+st.write("Target 1: +20 Points")
+st.write("Target 2: +30 Points")
 
-st.warning(
-    "DEMO MODE: No real trading signals or orders."
-)
+st.warning("Testing Mode: No real orders will be placed.")
 
-st.caption(
-    "MS AI | Created for Indian Options Market"
-)
+st.caption("MS AI | NIFTY 50 & SENSEX")
