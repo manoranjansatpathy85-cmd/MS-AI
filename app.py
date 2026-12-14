@@ -40,7 +40,7 @@ if st.button("Connect to Sahi"):
             else:
                 st.error("Access token not received.")
         else:
-            st.error("Connection failed. Please check API approval and credentials.")
+            st.error(f"Sahi API Error {response.status_code}: {response.text}")
 
     except Exception as e:
         st.error("Connection error: " + str(e))
