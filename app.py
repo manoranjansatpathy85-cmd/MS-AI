@@ -50,7 +50,7 @@ if st.session_state.get("connected", False):
         api = connect_sahi(key_id, secret)
         st.success("Sahi API Connected Successfully!")
 
-                instruments = api.get_instruments()
+                        instruments = api.get_instruments()
         matches = []
 
         for row in instruments:
@@ -68,7 +68,6 @@ if st.session_state.get("connected", False):
                 })
 
         st.write("NIFTY / SENSEX Instruments:", matches)
-
         market = st.selectbox(
             "Market चुनें",
             ["NIFTY 50", "SENSEX"]
