@@ -50,8 +50,8 @@ if st.session_state.get("connected", False):
         api = connect_sahi(key_id, secret)
         st.success("Sahi API Connected Successfully!")
 
-        instruments = api.get_instruments()
-                matches = []
+                instruments = api.get_instruments()
+        matches = []
 
         for row in instruments:
             name = str(row.get("company_name", "")).lower()
