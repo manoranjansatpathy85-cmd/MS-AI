@@ -273,28 +273,26 @@ def get_trend(data):
     if None in (close, ema9, ema20):
         return "WAIT"
 
-    if close > ema9 > ema20:
-        return "BULLISH"
-
     if close < ema9 < ema20:
-        return "BEARISH"
+    return "BEARISH"
 
-    return "SIDEWAYS"
-    
-    def fetch_option_chain(instrument_id):
-        try:
-            response = STATE["api"].get_option_chain(
-                instrument_id=int(instrument_id)
-            )
+return "SIDEWAYS"
 
-            if not isinstance(response, dict):
-                raise ValueError("Option Chain response गलत है।")
 
-            return response
+def fetch_option_chain(instrument_id):
+    try:
+        response = STATE["api"].get_option_chain(
+            instrument_id=int(instrument_id)
+        )
 
-        except Exception as e:
-            st.error(f"Option Chain Error: {e}")
-            return None
+        if not isinstance(response, dict):
+            raise ValueError("Option Chain response गलत है।")
+
+        return response
+
+    except Exception as e:
+        st.error(f"Option Chain Error: {e}")
+        return None
 
     return num(field(greeks, name, name.lower()))
 
