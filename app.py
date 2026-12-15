@@ -281,13 +281,11 @@ def get_trend(data):
 
     return "SIDEWAYS"
     def fetch_option_chain(instrument_id):
-        response = STATE["api"].get_option_chain(
+    response = STATE["api"].get_option_chain(
         instrument_id=int(instrument_id)
     )
-
     if not isinstance(response, dict):
         raise ValueError("Option Chain response गलत है।")
-
     return response
 
 
