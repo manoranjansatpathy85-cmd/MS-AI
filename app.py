@@ -17,7 +17,7 @@ INDEXES = {
     "SENSEX": 736320
 }
 
-# केवल ये चार टाइमफ्रेम रहेंगे।
+# केवल चार टाइमफ्रेम
 FRAMES = [
     ("30 मिनट", "30m"),
     ("15 मिनट", "15m"),
@@ -37,7 +37,7 @@ st.set_page_config(
 st.title("🚀 MS AI – Live Trading Signal")
 st.caption(
     "NIFTY 50 / SENSEX | CE / PE | "
-    "सिर्फ सिग्नल। कोई ऑटो BUY/SELL ऑर्डर नहीं।"
+    "सिर्फ सिग्नल। कोई वास्तविक ऑर्डर अपने-आप नहीं लगेगा।"
 )
 
 
@@ -71,9 +71,7 @@ def paise(value):
 
 def num(value, default=None):
     try:
-        if value is None:
-            return default
-        return float(value)
+        return float(value) if value is not None else default
     except (TypeError, ValueError):
         return default
 
@@ -224,21 +222,29 @@ def fetch_candles(api, iid, size):
 
     df = pd.DataFrame(
         rows,
-        columns=["ts", "open", "high", "low", "close", "volume"]
+        columns=[
+            "ts", "open", "high",
+            "low", "close", "volume"
+        ]
     )
 
     for col in ["open", "high", "low", "close"]:
         df[col] = pd.to_numeric(
-            df[col], errors="coerce"
+            df[col],
+            errors="coerce"
         ) / 100.0
 
     df["volume"] = pd.to_numeric(
-        df["volume"], errors="coerce"
+        df["volume"],
+        errors="coerce"
     ).fillna(0)
 
     df["time"] = (
-        pd.to_datetime(df["ts"], unit="ms", utc=True)
-        .dt.tz_convert(IST)
+        pd.to_datetime(
+            df["ts"],
+            unit="ms",
+            utc=True
+        ).dt.tz_convert(IST)
     )
 
     return (
@@ -256,11 +262,13 @@ def add_indicators(df):
     out = df.copy()
 
     out["ema9"] = out["close"].ewm(
-        span=9, adjust=False
+        span=9,
+        adjust=False
     ).mean()
 
     out["ema20"] = out["close"].ewm(
-        span=20, adjust=False
+        span=20,
+        adjust=False
     ).mean()
 
     return out
@@ -363,7 +371,6 @@ def greek(leg, name):
 def build_chain_table(chain, spot):
     total_ce = 0.0
     total_pe = 0.0
-
     prev_ce = 0.0
     prev_pe = 0.0
 
@@ -388,6 +395,7 @@ def build_chain_table(chain, spot):
             continue
 
         strike_raw = num(row.get("strike"))
+
         strike = (
             strike_raw / 100.0
             if strike_raw is not None
@@ -400,7 +408,9 @@ def build_chain_table(chain, spot):
             if not isinstance(leg, dict):
                 continue
 
-            oi = num(field(leg, "open_interest", "oi"))
+            oi = num(
+                field(leg, "open_interest", "oi")
+            )
 
             prev = num(field(
                 leg,
@@ -470,9 +480,7 @@ def build_chain_table(chain, spot):
                 "Vega": vega
             })
 
-            # Greeks, OI और Volume signal को block नहीं करेंगे।
-            # केवल instrument ID चाहिए ताकि option का live price
-            # उपलब्ध हो तो दिखाया जा सके।
+            # Greeks, OI और Volume signal filters नहीं हैं।
             if iid is not None and strike is not None:
                 choices[side].append({
                     "id": int(iid),
@@ -487,8 +495,10 @@ def build_chain_table(chain, spot):
     )
 
     if (
-        ce_oi_found and pe_oi_found
-        and ce_prev_found and pe_prev_found
+        ce_oi_found
+        and pe_oi_found
+        and ce_prev_found
+        and pe_prev_found
     ):
         ce_change = total_ce - prev_ce
         pe_change = total_pe - prev_pe
@@ -509,7 +519,7 @@ def build_chain_table(chain, spot):
     return pcr, bias, pd.DataFrame(rows), choices
 
 
-# ---------------- MARKET SELECTION ----------------
+# MARKET SELECTION
 
 market = st.selectbox(
     "Market चुनें",
@@ -546,16 +556,19 @@ with left:
         except Exception as exc:
             st.error(f"API Connection Error: {exc}")
 
+
 with right:
     if st.button("डेटा Refresh करें"):
         STATE["candles_at"] = 0
         STATE["chain_at"] = 0
+
 
 api = STATE["api"]
 
 if api is None:
     st.info("पहले Sahi API Connect करें।")
     st.stop()
+
 
 st_autorefresh(
     interval=1000,
@@ -566,6 +579,7 @@ try:
     start_feed(api, [index_id])
 except Exception as exc:
     st.error(f"Live Feed Error: {exc}")
+
 
 tick = get_tick(index_id)
 
@@ -590,7 +604,7 @@ if STATE["feed_error"]:
     )
 
 
-# ---------------- HISTORICAL CANDLES ----------------
+# HISTORICAL CANDLES
 
 if (
     time.time() - STATE["candles_at"] > 60
@@ -608,10 +622,7 @@ if (
 
         except Exception as exc:
             new_frames[size] = pd.DataFrame()
-
-            st.error(
-                f"{label} Candle Error: {exc}"
-            )
+            st.error(f"{label} Candle Error: {exc}")
 
         time.sleep(0.6)
 
@@ -619,7 +630,7 @@ if (
     STATE["candles_at"] = time.time()
 
 
-# ---------------- DISPLAY CHARTS ----------------
+# DISPLAY CHARTS
 
 frames = {}
 trends = {}
@@ -651,7 +662,7 @@ for label, size in FRAMES:
     )
 
 
-# ---------------- OPTION CHAIN ----------------
+# OPTION CHAIN
 
 if (
     time.time() - STATE["chain_at"] > 60
@@ -666,6 +677,7 @@ if (
 
     STATE["chain_at"] = time.time()
 
+
 chain = unwrap_response(STATE["chain"])
 
 st.subheader("📋 Option Chain / Greeks")
@@ -674,6 +686,7 @@ if STATE["chain_error"]:
     st.error(
         f"Option Chain Error: {STATE['chain_error']}"
     )
+
 
 with st.expander("🔎 Option Chain API जाँच"):
     st.write(
@@ -758,9 +771,11 @@ pcr = None
 oi_bias = "N/A"
 option_df = pd.DataFrame()
 choices = {"CE": [], "PE": []}
+
 spot = tick["price"] if fresh else None
 
 if isinstance(chain, dict) and chain.get("strikes"):
+
     if spot is None:
         spot = paise(chain.get("last_price"))
 
@@ -802,7 +817,7 @@ else:
     )
 
 
-# ---------------- OPTION LIVE SUBSCRIPTION ----------------
+# OPTION LIVE SUBSCRIPTION
 
 option_ids = [
     item["id"]
@@ -822,7 +837,7 @@ if option_ids:
         )
 
 
-# ---------------- NEW SIGNAL ENGINE ----------------
+# NEW SIGNAL ENGINE
 
 st.subheader("🤖 MS AI Signal")
 
@@ -851,14 +866,10 @@ direction = None
 reasons = []
 
 if not market_open():
-    reasons.append(
-        "Market समय के बाहर है।"
-    )
+    reasons.append("Market समय के बाहर है।")
 
 elif not fresh:
-    reasons.append(
-        "Index का fresh live tick नहीं मिला।"
-    )
+    reasons.append("Index का fresh live tick नहीं मिला।")
 
 elif all_bull and entry_trend == "BULLISH":
     signal = "BUY CE"
@@ -884,25 +895,31 @@ else:
             "3 मिनट का पर्याप्त डेटा उपलब्ध नहीं है।"
         )
 
+
 if signal == "NO TRADE":
+
     st.error("⛔ NO TRADE")
 
     for reason in reasons:
         st.write("• " + reason)
 
 else:
+
     st.success(f"🚀 {signal}")
 
     st.write(
-        "30 मिनट:", trends.get("30m")
+        "30 मिनट:",
+        trends.get("30m")
     )
 
     st.write(
-        "15 मिनट:", trends.get("15m")
+        "15 मिनट:",
+        trends.get("15m")
     )
 
     st.write(
-        "5 मिनट:", trends.get("5m")
+        "5 मिनट:",
+        trends.get("5m")
     )
 
     st.write(
@@ -910,8 +927,6 @@ else:
         entry_trend
     )
 
-    # निकटतम ATM option की जानकारी केवल सहायक रूप में।
-    # Option Chain/Greeks/Volume/OI signal को block नहीं करते।
     selected = (
         choices[direction][0]
         if choices[direction]
@@ -919,6 +934,7 @@ else:
     )
 
     if selected:
+
         st.write(
             f"निकटतम Strike: {selected['strike']:.2f}"
         )
@@ -929,6 +945,7 @@ else:
             option_tick
             and time.time() - option_tick["received"] <= 20
         ):
+
             premium = option_tick["price"]
 
             st.write(
@@ -936,7 +953,7 @@ else:
             )
 
             st.write(
-                f"Premium के आधार पर SL: ₹{max(0, premium - SL):.2f}"
+                f"Stop Loss: ₹{max(0, premium - SL):.2f}"
             )
 
             st.write(
@@ -948,9 +965,24 @@ else:
             )
 
         elif selected["premium"] is not None:
+
             st.write(
                 f"Option Chain Premium: ₹{selected['premium']:.2f}"
             )
 
             st.info(
-                "Option का fresh live 
+                "Option का fresh live tick अभी नहीं मिला। "
+                "यह premium live execution price नहीं है।"
+            )
+
+        else:
+
+            st.info(
+                "Option premium उपलब्ध नहीं है। "
+                "BUY करने से पहले अपने broker में premium जाँचें।"
+            )
+
+    else:
+
+        st.info(
+            "Option contract की जानकारी उ
