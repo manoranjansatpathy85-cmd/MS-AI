@@ -222,7 +222,7 @@ def add_indicators(data):
     ).mean()
 
     return data
-    def apply_tick(instrument_id, price):
+def apply_tick(instrument_id, price):
     if instrument_id is None or price is None:
         return
 
