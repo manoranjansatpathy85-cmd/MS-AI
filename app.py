@@ -281,7 +281,7 @@ def get_trend(data):
 
     return "SIDEWAYS"
     def fetch_option_chain(instrument_id):
-    response = STATE["api"].get_option_chain(
+        response = STATE["api"].get_option_chain(
         instrument_id=int(instrument_id)
     )
 
