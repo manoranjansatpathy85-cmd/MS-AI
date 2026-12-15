@@ -1,4 +1,5 @@
 Python
+
 import streamlit as st
 import pandas as pd
 import threading
@@ -64,7 +65,10 @@ def paise(value):
 
 def num(value, default=None):
     try:
-        return float(value) if value is not None else default
+        result = float(value) if value is not None else default
+        if result is not None and not pd.notna(result):
+            return default
+        return result
     except (TypeError, ValueError):
         return default
 
@@ -82,6 +86,7 @@ def field(obj, *names):
 def unwrap_response(response):
     if not isinstance(response, dict):
         return response
+
     candidate = response
     for _ in range(3):
         if "strikes" in candidate:
@@ -97,16 +102,22 @@ def unwrap_response(response):
 def on_tick(data, meta):
     if not isinstance(data, dict) or not isinstance(meta, dict):
         return
+
     event = meta.get("type")
+
     if event == "error":
         STATE["feed_error"] = str(data)
         return
+
     if event != "ltp_tick":
         return
+
     iid = data.get("instrument_id")
     price = paise(data.get("last_trade_price"))
+
     if iid is None or price is None or price <= 0:
         return
+
     with STATE["lock"]:
         STATE["ticks"][int(iid)] = {
             "price": price,
@@ -124,23 +135,35 @@ def consume_feed(feed):
 
 def start_feed(api, ids):
     ids = {int(x) for x in ids if x is not None}
+
     if not ids:
         return
+
     feed = STATE["feed"]
+
     if feed is None:
         feed = SahiFeed(api)
         feed.subscribe_ltp(sorted(ids), on_data_received=on_tick)
+
         thread = threading.Thread(
-            target=consume_feed, args=(feed,), daemon=True
+            target=consume_feed,
+            args=(feed,),
+            daemon=True
         )
+
         STATE["feed"] = feed
         STATE["thread"] = thread
         STATE["subscribed"] = set(ids)
         thread.start()
         return
+
     new_ids = ids - STATE["subscribed"]
+
     if new_ids:
-        feed.subscribe_ltp(sorted(new_ids), on_data_received=on_tick)
+        feed.subscribe_ltp(
+            sorted(new_ids),
+            on_data_received=on_tick
+        )
         STATE["subscribed"].update(new_ids)
 
 
@@ -161,28 +184,48 @@ def market_open():
 def fetch_candles(api, iid, size):
     end_ms = int(time.time() * 1000)
     start_ms = end_ms - 12 * 24 * 60 * 60 * 1000
+
     response = api.get_candles(
-        int(iid), size, start_ms, end_ms, include_partial=True
+        int(iid),
+        size,
+        start_ms,
+        end_ms,
+        include_partial=True
     )
+
     if not isinstance(response, dict):
         return pd.DataFrame()
+
     rows = response.get("candles")
+
     if rows is None and isinstance(response.get("data"), dict):
         rows = response["data"].get("candles")
+
     if not rows:
         return pd.DataFrame()
+
     df = pd.DataFrame(
         rows,
         columns=["ts", "open", "high", "low", "close", "volume"]
     )
+
     for col in ["open", "high", "low", "close"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce") / 100.0
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce"
+        ) / 100.0
+
     df["volume"] = pd.to_numeric(
-        df["volume"], errors="coerce"
+        df["volume"],
+        errors="coerce"
     ).fillna(0)
+
     df["time"] = pd.to_datetime(
-        df["ts"], unit="ms", utc=True
+        df["ts"],
+        unit="ms",
+        utc=True
     ).dt.tz_convert(IST)
+
     return (
         df.dropna(subset=["time", "close"])
         .sort_values("time")
@@ -194,6 +237,7 @@ def fetch_candles(api, iid, size):
 def add_indicators(df):
     if df.empty:
         return df
+
     out = df.copy()
     out["ema9"] = out["close"].ewm(span=9, adjust=False).mean()
     out["ema20"] = out["close"].ewm(span=20, adjust=False).mean()
@@ -201,32 +245,57 @@ def add_indicators(df):
 
 
 def apply_tick(df, tick):
-    if df.empty or not tick or time.time() - tick["received"] > 20:
+    if (
+        df.empty
+        or not tick
+        or time.time() - tick["received"] > 20
+    ):
         return add_indicators(df)
+
     out = df.copy()
     price = tick["price"]
     last = out.index[-1]
+
     out.loc[last, "close"] = price
-    out.loc[last, "high"] = max(float(out.loc[last, "high"]), price)
-    out.loc[last, "low"] = min(float(out.loc[last, "low"]), price)
+    out.loc[last, "high"] = max(
+        float(out.loc[last, "high"]),
+        price
+    )
+    out.loc[last, "low"] = min(
+        float(out.loc[last, "low"]),
+        price
+    )
+
     return add_indicators(out)
 
 
 def trend(df):
     if len(df) < 20:
         return "DATA कम"
+
     last = df.iloc[-1]
-    if last["ema9"] > last["ema20"] and last["close"] > last["ema9"]:
+
+    if (
+        last["ema9"] > last["ema20"]
+        and last["close"] > last["ema9"]
+    ):
         return "BULLISH"
-    if last["ema9"] < last["ema20"] and last["close"] < last["ema9"]:
+
+    if (
+        last["ema9"] < last["ema20"]
+        and last["close"] < last["ema9"]
+    ):
         return "BEARISH"
+
     return "SIDEWAYS"
 
 
 def greek(leg, name):
     values = leg.get("greeks") if isinstance(leg, dict) else None
+
     if not isinstance(values, dict):
         return None
+
     return num(field(values, name, name.lower(), name.upper()))
 
 
@@ -235,41 +304,63 @@ def build_chain_table(chain, spot):
     total_pe = 0.0
     prev_ce = 0.0
     prev_pe = 0.0
+
     ce_oi_found = False
     pe_oi_found = False
     ce_prev_found = False
     pe_prev_found = False
+
     rows = []
     choices = {"CE": [], "PE": []}
+
     chain = unwrap_response(chain)
     strikes = chain.get("strikes", []) if isinstance(chain, dict) else []
 
     for row in strikes:
         if not isinstance(row, dict):
             continue
+
         strike_raw = num(row.get("strike"))
         strike = strike_raw / 100.0 if strike_raw is not None else None
 
         for side, key in (("CE", "ce"), ("PE", "pe")):
             leg = row.get(key)
+
             if not isinstance(leg, dict):
                 continue
 
             oi = num(field(leg, "open_interest", "oi"))
+
             prev = num(field(
-                leg, "prev_open_interest",
-                "previous_open_interest", "oi_previous"
+                leg,
+                "prev_open_interest",
+                "previous_open_interest",
+                "oi_previous"
             ))
+
             volume = num(field(leg, "volume_today", "volume"))
 
-            premium_raw = num(field(leg, "last_trade_price", "ltp"))
-            premium = premium_raw / 100.0 if premium_raw is not None else None
+            premium_raw = num(
+                field(leg, "last_trade_price", "ltp")
+            )
 
-            iv = num(field(leg, "implied_volatility", "iv"))
+            premium = (
+                premium_raw / 100.0
+                if premium_raw is not None
+                else None
+            )
+
+            iv = num(field(
+                leg,
+                "implied_volatility",
+                "iv"
+            ))
+
             delta = greek(leg, "delta")
             gamma = greek(leg, "gamma")
             theta = greek(leg, "theta")
             vega = greek(leg, "vega")
+
             iid = field(leg, "instrument_id", "id")
 
             if side == "CE":
@@ -305,13 +396,15 @@ def build_chain_table(chain, spot):
                 "Vega": vega
             })
 
-            # Greeks, OI और Volume signal filters नहीं हैं।
             if iid is not None and strike is not None:
-                choices[side].append({
-                    "id": int(iid),
-                    "strike": strike,
-                    "premium": premium
-                })
+                try:
+                    choices[side].append({
+                        "id": int(iid),
+                        "strike": strike,
+                        "premium": premium
+                    })
+                except (TypeError, ValueError):
+                    pass
 
     pcr = (
         total_pe / total_ce
@@ -319,9 +412,15 @@ def build_chain_table(chain, spot):
         else None
     )
 
-    if ce_oi_found and pe_oi_found and ce_prev_found and pe_prev_found:
+    if (
+        ce_oi_found
+        and pe_oi_found
+        and ce_prev_found
+        and pe_prev_found
+    ):
         ce_change = total_ce - prev_ce
         pe_change = total_pe - prev_pe
+
         bias = (
             "BULLISH" if pe_change > ce_change
             else "BEARISH" if ce_change > pe_change
@@ -339,31 +438,31 @@ def build_chain_table(chain, spot):
 
 
 # --------------------------------------------------
-# ZERO HERO SCANNER FUNCTIONS
+# ZERO HERO SCANNER
 # --------------------------------------------------
 
 def expiry_is_today(expiry_value):
     if expiry_value is None:
         return False
 
-    if isinstance(expiry_value, (datetime, date)):
-        expiry_date = (
-            expiry_value.date()
-            if isinstance(expiry_value, datetime)
-            else expiry_value
-        )
-        return expiry_date == datetime.now(IST).date()
+    if isinstance(expiry_value, datetime):
+        return expiry_value.date() == datetime.now(IST).date()
+
+    if isinstance(expiry_value, date):
+        return expiry_value == datetime.now(IST).date()
 
     text_value = str(expiry_value).strip()
 
-    for fmt in (
+    formats = [
         "%Y-%m-%d",
         "%d-%m-%Y",
         "%d/%m/%Y",
         "%Y/%m/%d",
         "%d %b %Y",
         "%d-%b-%Y"
-    ):
+    ]
+
+    for fmt in formats:
         try:
             parsed = datetime.strptime(text_value, fmt)
             return parsed.date() == datetime.now(IST).date()
@@ -371,23 +470,33 @@ def expiry_is_today(expiry_value):
             continue
 
     try:
-        return (
-            pd.to_datetime(text_value, errors="raise").date()
-            == datetime.now(IST).date()
-        )
+        parsed = pd.to_datetime(text_value, errors="raise")
+        return parsed.date() == datetime.now(IST).date()
     except Exception:
         return False
 
 
 def zero_hero_scan(option_df, spot_price, market_trends, expiry_today):
-
     columns = [
-        "संकेत", "Strike", "Type", "Premium ₹",
-        "Delta", "Gamma", "Theta", "IV",
-        "Volume", "OI", "Score", "कारण"
+        "संकेत",
+        "Strike",
+        "Type",
+        "Premium ₹",
+        "Delta",
+        "Gamma",
+        "Theta",
+        "IV",
+        "Volume",
+        "OI",
+        "Score",
+        "कारण"
     ]
 
-    if option_df.empty or spot_price is None or spot_price <= 0:
+    if (
+        option_df.empty
+        or spot_price is None
+        or spot_price <= 0
+    ):
         return pd.DataFrame(columns=columns)
 
     bullish = all(
@@ -403,7 +512,6 @@ def zero_hero_scan(option_df, spot_price, market_trends, expiry_today):
     results = []
 
     for _, row in option_df.iterrows():
-
         side = row.get("Type")
         strike = num(row.get("Strike"))
         premium = num(row.get("Premium ₹"))
@@ -414,7 +522,12 @@ def zero_hero_scan(option_df, spot_price, market_trends, expiry_today):
         volume = num(row.get("Volume"))
         oi = num(row.get("OI"))
 
-        if strike is None or premium is None or premium <= 0:
+        if (
+            strike is None
+            or premium is None
+            or premium <= 0
+            or side not in ("CE", "PE")
+        ):
             continue
 
         # केवल OTM contracts
@@ -461,14 +574,12 @@ def zero_hero_scan(option_df, spot_price, market_trends, expiry_today):
             and oi > 0
         )
 
-        # Premium के अनुपात में Theta decay
         theta_burden = (
             abs(theta) / premium
             if theta is not None and premium > 0
             else None
         )
 
-        # Expiry पर Theta की सीमा अलग रखी गई है।
         theta_good = (
             theta_burden is not None
             and theta_burden <= (
@@ -504,7 +615,6 @@ def zero_hero_scan(option_df, spot_price, market_trends, expiry_today):
             oi
         ))
 
-        # GREEN के लिए सभी जरूरी शर्तें पूरी होना जरूरी है।
         green = (
             direction_ok
             and required_data
@@ -568,7 +678,8 @@ def zero_hero_scan(option_df, spot_price, market_trends, expiry_today):
     if not result_df.empty:
         result_df = result_df.sort_values(
             ["Score", "Volume"],
-            ascending=[False, False]
+            ascending=[False, False],
+            na_position="last"
         ).reset_index(drop=True)
 
     return result_df
@@ -626,6 +737,7 @@ except Exception as exc:
 
 
 tick = get_tick(index_id)
+
 fresh = bool(
     tick and time.time() - tick["received"] <= 20
 )
@@ -647,14 +759,18 @@ if STATE["feed_error"]:
 
 # HISTORICAL CANDLES
 
-if time.time() - STATE["candles_at"] > 60 or not STATE["candles"]:
-
+if (
+    time.time() - STATE["candles_at"] > 60
+    or not STATE["candles"]
+):
     new_frames = {}
 
     for label, size in FRAMES:
         try:
             new_frames[size] = fetch_candles(
-                api, index_id, size
+                api,
+                index_id,
+                size
             )
         except Exception as exc:
             new_frames[size] = pd.DataFrame()
@@ -666,7 +782,7 @@ if time.time() - STATE["candles_at"] > 60 or not STATE["candles"]:
     STATE["candles_at"] = time.time()
 
 
-# DISPLAY ONLY TIMEFRAME TRENDS — NO CHARTS
+# DISPLAY TIMEFRAME TRENDS
 
 frames = {}
 trends = {}
@@ -685,7 +801,10 @@ for label, size in FRAMES:
 
 # OPTION CHAIN
 
-if time.time() - STATE["chain_at"] > 60 or STATE["chain"] is None:
+if (
+    time.time() - STATE["chain_at"] > 60
+    or STATE["chain"] is None
+):
     try:
         STATE["chain"] = api.get_option_chain(index_id)
         STATE["chain_error"] = None
@@ -704,7 +823,6 @@ if STATE["chain_error"]:
 
 
 with st.expander("🔎 Option Chain API जाँच"):
-
     st.write(
         "Response type:",
         type(STATE["chain"]).__name__
@@ -717,7 +835,6 @@ with st.expander("🔎 Option Chain API जाँच"):
         )
 
     if isinstance(chain, dict):
-
         st.write(
             "Parsed response keys:",
             list(chain.keys())
@@ -736,7 +853,6 @@ with st.expander("🔎 Option Chain API जाँच"):
         ), None)
 
         if sample:
-
             st.write("Sample strike:", sample.get("strike"))
 
             st.write(
@@ -755,45 +871,4 @@ with st.expander("🔎 Option Chain API जाँच"):
 
             st.write("Sample CE data:", sample.get("ce"))
             st.write("Sample PE data:", sample.get("pe"))
-
-        else:
-            st.warning(
-                "Response में कोई CE/PE sample leg नहीं मिला।"
-            )
-
-    else:
-        st.write(
-            "API response:",
-            str(STATE["chain"])[:3000]
-        )
-
-
-pcr = None
-oi_bias = "N/A"
-option_df = pd.DataFrame()
-choices = {"CE": [], "PE": []}
-
-spot = tick["price"] if fresh else None
-
-
-if isinstance(chain, dict) and chain.get("strikes"):
-
-    if spot is None:
-        spot = paise(chain.get("last_price"))
-
-    if spot is not None:
-        pcr, oi_bias, option_df, choices = build_chain_table(
-            chain, spot
-        )
-
-    a, b, c = st.columns(3)
-
-    a.metric(
-        "PCR",
-        f"{pcr:.2f}" if pcr is not None else "N/A"
-    )
-
-    b.metric("OI Bias", oi_bias)
-
-    c.metric(
-     
+   
