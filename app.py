@@ -285,7 +285,7 @@ def get_trend(data):
 def fetch_option_chain(instrument_id):
     try:
         response = STATE["api"].get_option_chain(
-            instrument_id=int(instrument_id)
+            int(instrument_id)
         )
 
         if not isinstance(response, dict):
