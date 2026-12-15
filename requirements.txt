@@ -1,4 +1,6 @@
 
-sahiapi
+sahiapi>=0.5.0
 pandas
 plotly
+streamlit
+streamlit-autorefresh
