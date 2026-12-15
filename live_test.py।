@@ -1,0 +1,107 @@
+import streamlit as st
+import threading
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from sahiapi import SahiAPI, SahiFeed
+from streamlit_autorefresh import st_autorefresh
+
+IST = ZoneInfo("Asia/Kolkata")
+INDEXES = {
+    "NIFTY 50": 10854,
+    "SENSEX": 736320
+}
+
+st.set_page_config(page_title="MS AI Live Test", layout="wide")
+st.title("🚀 MS AI – Live Feed Test")
+st.caption("केवल लाइव मार्केट डेटा | कोई ऑर्डर नहीं")
+
+@st.cache_resource(show_spinner=False)
+def connect_api():
+    return SahiAPI.from_credentials(
+        key_id=st.secrets["SAHI_API_KEY_ID"],
+        secret=st.secrets["SAHI_API_SECRET"]
+    )
+
+@st.cache_resource(show_spinner=False)
+def start_feed(_api, instrument_id):
+    feed = SahiFeed(_api)
+    state = {
+        "tick": None,
+        "received": None,
+        "error": None
+    }
+    lock = threading.Lock()
+
+    def on_tick(data, meta):
+        event = meta.get("type")
+
+        if event == "ltp_tick":
+            with lock:
+                state["tick"] = data
+                state["received"] = datetime.now(IST)
+
+        elif event == "error":
+            with lock:
+                state["error"] = str(data)
+
+    feed.subscribe_ltp(
+        [int(instrument_id)],
+        on_data_received=on_tick
+    )
+
+    def run_feed():
+        try:
+            feed.consume()
+        except Exception as exc:
+            with lock:
+                state["error"] = str(exc)
+
+    thread = threading.Thread(
+        target=run_feed,
+        daemon=True
+    )
+    thread.start()
+
+    return feed, state, lock
+
+market = st.selectbox("Market चुनें", list(INDEXES.keys()))
+iid = INDEXES[market]
+
+try:
+    api = connect_api()
+    feed, state, lock = start_feed(api, iid)
+
+    st_autorefresh(interval=1000, key="live_refresh")
+
+    with lock:
+        tick = state["tick"]
+        received = state["received"]
+        error = state["error"]
+
+    if error:
+        st.error("Live Feed Error: " + error)
+
+    elif tick:
+        price = tick.get("last_trade_price")
+
+        if price is not None:
+            st.success("LIVE FEED CONNECTED")
+            st.metric(
+                market + " Live Price",
+                f"₹{float(price)/100:,.2f}"
+            )
+            st.write("Instrument ID:", iid)
+            st.write("Last tick received:", received.strftime("%H:%M:%S"))
+            st.caption("हर नए टिक पर स्क्रीन अपडेट होगी।")
+        else:
+            st.warning("टिक आया, लेकिन कीमत उपलब्ध नहीं है।")
+
+    else:
+        st.warning(
+            "कनेक्शन शुरू हुआ है। पहले बाजार का टिक आने की प्रतीक्षा करें।"
+        )
+
+except Exception as exc:
+    st.error("Connection Error: " + str(exc))
+
+st.caption("MS AI | Live Feed Test | Paper Only")
