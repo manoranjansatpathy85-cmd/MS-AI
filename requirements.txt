@@ -1,3 +1,4 @@
 
 sahiapi
+pandas
 plotly
