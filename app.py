@@ -281,19 +281,19 @@ def get_trend(data):
 
     return "SIDEWAYS"
     def fetch_option_chain(instrument_id):
-    response = STATE["api"].get_option_chain(
-        instrument_id=int(instrument_id)
-    )
-    if not isinstance(response, dict):
-        raise ValueError("Option Chain response गलत है।")
-    return response
+        try:
+            response = STATE["api"].get_option_chain(
+                instrument_id=int(instrument_id)
+            )
 
+            if not isinstance(response, dict):
+                raise ValueError("Option Chain response गलत है।")
 
-def get_greeks(leg, name):
-    greeks = field(leg, "greeks", "Greeks", default={})
+            return response
 
-    if not isinstance(greeks, dict):
-        return None
+        except Exception as e:
+            st.error(f"Option Chain Error: {e}")
+            return None
 
     return num(field(greeks, name, name.lower()))
 
