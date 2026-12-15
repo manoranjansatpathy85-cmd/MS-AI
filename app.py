@@ -270,8 +270,8 @@ def get_trend(data):
     ema9 = num(latest["EMA9"])
     ema20 = num(latest["EMA20"])
 
-    if None in (close, ema9, ema20):
-        return "WAIT"
+if None in (close, ema9, ema20):
+     return "WAIT"
 
 if close < ema9 < ema20:
     return "BEARISH"
