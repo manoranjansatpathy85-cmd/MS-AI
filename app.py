@@ -320,7 +320,7 @@ def build_chain_table(chain):
         })
 
     return pd.DataFrame(rows)
-    def calculate_pcr(chain_df):
+ def calculate_pcr(chain_df):
     if chain_df.empty:
         return None
 
