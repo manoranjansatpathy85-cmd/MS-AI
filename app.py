@@ -320,7 +320,7 @@ def build_chain_table(chain):
         })
 
     return pd.DataFrame(rows)
-def calculate_pcr(chain_df):
+    def calculate_pcr(chain_df):
     if chain_df.empty:
         return None
 
@@ -521,7 +521,7 @@ def market_open():
             "15:30", "%H:%M"
         ).time()
     )
-    st.title("🚀 MS AI – AI Trading Dashboard")
+st.title("🚀 MS AI – AI Trading Dashboard")
 
 st.caption(
     "NIFTY 50 / SENSEX | Live Market Analysis | "
@@ -779,4 +779,4 @@ st.caption(
 
 st.caption(
     f"Last Refresh: {datetime.now(IST).strftime('%d-%m-%Y %I:%M:%S %p')}"
-)
+) 
