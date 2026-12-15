@@ -1,11 +1,11 @@
+
 import streamlit as st
 import pandas as pd
-import threading
 import time
 from datetime import datetime, timedelta, time as dt_time
 from zoneinfo import ZoneInfo
 
-from sahiapi import SahiAPI, SahiFeed
+from sahiapi import SahiAPI
 from streamlit_autorefresh import st_autorefresh
 
 
@@ -23,6 +23,7 @@ INDEXES = {
 FRAMES = ["30m", "15m", "5m", "3m"]
 MAIN_FRAMES = ["30m", "15m", "5m"]
 
+
 st.set_page_config(
     page_title="MS AI Trading Dashboard",
     page_icon="🚀",
@@ -34,18 +35,17 @@ def get_state():
     if "ms_ai_state" not in st.session_state:
         st.session_state["ms_ai_state"] = {
             "api": None,
-            "feed": None,
-            "feed_thread": None,
-            "feed_started": False,
-            "ticks": {},
-            "feed_error": None,
-            "subscribed": set(),
             "candles": {},
             "candles_at": {},
             "chain": None,
             "chain_at": 0,
+            "chain_instrument": None,
             "chain_error": None,
-            "lock": threading.Lock(),
+            "last_candle_request": 0,
+            "last_ltp": None,
+            "last_ltp_at": 0,
+            "last_ltp_instrument": None,
+            "api_error": None,
         }
 
     return st.session_state["ms_ai_state"]
@@ -103,94 +103,75 @@ def market_open():
     )
 
 
-def on_tick(data, meta):
-    if not isinstance(data, dict):
-        return
+def connect_api():
+    if STATE["api"] is not None:
+        return True
 
-    instrument_id = field(
-        data,
-        "instrument_id",
-        "security_id",
-        "id"
-    )
-
-    if instrument_id is None:
-        return
-
-    with STATE["lock"]:
-        STATE["ticks"][str(instrument_id)] = {
-            "data": data,
-            "time": time.time(),
-        }
-
-
-def consume_feed():
     try:
-        STATE["feed"].consume()
+        api_key = st.secrets["SAHI_API_KEY_ID"]
+        api_secret = st.secrets["SAHI_API_SECRET"]
+
+        STATE["api"] = SahiAPI.from_credentials(
+            key_id=api_key,
+            secret=api_secret
+        )
+
+        STATE["api_error"] = None
+        return True
+
     except Exception as error:
-        STATE["feed_error"] = str(error)
+        STATE["api_error"] = str(error)
+        return False
 
 
-def start_feed(instrument_id):
-    if STATE["feed"] is None:
-        STATE["feed"] = SahiFeed(STATE["api"])
+def fetch_live_price(instrument_id):
+    now = time.time()
 
-    instrument_id = int(instrument_id)
+    if (
+        STATE["last_ltp"] is not None
+        and STATE["last_ltp_instrument"] == instrument_id
+        and now - STATE["last_ltp_at"] < 4.5
+    ):
+        return STATE["last_ltp"]
 
-    if instrument_id not in STATE["subscribed"]:
-        STATE["feed"].subscribe_ltp(
-            [instrument_id],
-            on_data_received=on_tick
-        )
-        STATE["subscribed"].add(instrument_id)
+    response = STATE["api"].get_ltp(int(instrument_id))
 
-    if not STATE["feed_started"]:
-        STATE["feed_thread"] = threading.Thread(
-            target=consume_feed,
-            daemon=True
-        )
-        STATE["feed_thread"].start()
-        STATE["feed_started"] = True
+    data = field(response, "data", default={})
 
+    quote = data.get(str(instrument_id))
 
-def get_tick(instrument_id):
-    if instrument_id is None:
+    if not isinstance(quote, dict):
         return None
 
-    with STATE["lock"]:
-        item = STATE["ticks"].get(str(instrument_id))
-
-    if not item:
-        return None
-
-    if time.time() - item["time"] > 20:
-        return None
-
-    return item["data"]
-
-
-def get_live_price(instrument_id):
-    tick = get_tick(instrument_id)
-
-    if not tick:
-        return None
-
-    return rupees(
-        field(
-            tick,
-            "last_trade_price",
-            "ltp",
-            "last_price"
-        )
+    price = rupees(
+        field(quote, "last_trade_price")
     )
+
+    if price is not None:
+        STATE["last_ltp"] = price
+        STATE["last_ltp_at"] = now
+        STATE["last_ltp_instrument"] = instrument_id
+
+    return price
 
 
 def fetch_candles(instrument_id, frame):
+    elapsed = (
+        time.time() - STATE["last_candle_request"]
+    )
+
+    if elapsed < 0.55:
+        time.sleep(0.55 - elapsed)
+
     now = datetime.now(IST)
+
     to_ms = int(now.timestamp() * 1000)
+
     from_ms = int(
         (now - timedelta(days=12)).timestamp() * 1000
     )
+
+    STATE["last_candle_request"] = time.time()
 
     response = STATE["api"].get_candles(
         instrument_id=int(instrument_id),
@@ -200,7 +181,11 @@ def fetch_candles(instrument_id, frame):
         include_partial=True
     )
 
-    candle_rows = response.get("candles", [])
+    candle_rows = field(
+        response,
+        "candles",
+        default=[]
+    )
 
     if not candle_rows:
         return pd.DataFrame()
@@ -238,7 +223,10 @@ def fetch_candles(instrument_id, frame):
         subset=["open", "high", "low", "close"]
     )
 
-    return data.sort_values("timestamp").reset_index(drop=True)
+    return (
+        data.sort_values("timestamp")
+        .reset_index(drop=True)
+    )
 
 
 def add_indicators(data):
@@ -283,657 +271,437 @@ def get_trend(data):
 
 
 def fetch_option_chain(instrument_id):
-    try:
-        response = STATE["api"].get_option_chain(
-            int(instrument_id)
-        )
+    response = STATE["api"].get_option_chain(
+        int(instrument_id)
+    )
 
-        if not isinstance(response, dict):
-            raise ValueError("Option Chain response गलत है।")
+    if not isinstance(response, dict):
+        raise ValueError("Option Chain response गलत है।")
 
-        return response
+    if not isinstance(response.get("strikes"), list):
+        raise ValueError("Option Chain में strikes नहीं मिले।")
 
-    except Exception as e:
-        st.error(f"Option Chain Error: {e}")
-        return None
+    return response
 
-    return num(field(greeks, name, name.lower()))
 
 def get_greeks(leg, greek):
     if not isinstance(leg, dict):
         return None
 
-    greeks = leg.get("greeks", {})
+    greeks = leg.get("greeks")
 
     if not isinstance(greeks, dict):
         return None
 
-    value = greeks.get(greek)
-
-    return num(value)
-
-
+    return num(greeks.get(greek))
 def build_chain_table(chain):
-    strikes = field(chain, "strikes", default=[])
+    results = []
 
-    if not isinstance(strikes, list):
-        return None, None, None, []
+    if not isinstance(chain, dict):
+        return pd.DataFrame()
 
-    rows = []
-    choices = []
+    strikes = chain.get("strikes", [])
+
+    if isinstance(strikes, dict):
+        strikes = list(strikes.values())
 
     for item in strikes:
         if not isinstance(item, dict):
             continue
 
-        strike_raw = num(
-            field(item, "strike_price", "strike")
-        )
-
+        strike_raw = item.get("strike", item.get("strike_price"))
         if strike_raw is None:
             continue
 
-        strike = (
-            strike_raw / 100
-            if strike_raw > 100000
-            else strike_raw
+        try:
+            strike = float(strike_raw)
+            if strike > 100000:
+                strike = strike / 100
+        except (TypeError, ValueError):
+            continue
+
+        ce = item.get("CE", item.get("ce", {})) or {}
+        pe = item.get("PE", item.get("pe", {})) or {}
+
+        if not isinstance(ce, dict):
+            ce = {}
+        if not isinstance(pe, dict):
+            pe = {}
+
+        def leg_value(leg, *names):
+            for name in names:
+                value = leg.get(name)
+                if value is not None:
+                    return value
+            return None
+
+        ce_oi = num(leg_value(ce, "oi", "open_interest"))
+        pe_oi = num(leg_value(pe, "oi", "open_interest"))
+
+        ce_prev_oi = num(
+            leg_value(ce, "previous_oi", "prev_oi", "previous_open_interest")
+        )
+        pe_prev_oi = num(
+            leg_value(pe, "previous_oi", "prev_oi", "previous_open_interest")
         )
 
-        for side in ["CE", "PE"]:
-            leg = field(
-                item,
-                side.lower(),
-                side,
-                default={}
-            )
+        results.append({
+            "Strike": strike,
 
-            if not isinstance(leg, dict):
-                continue
+            "CE LTP": num(leg_value(ce, "last_price", "ltp", "last_trade_price")),
+            "CE Volume": num(leg_value(ce, "volume", "volume_today", "total_volume")),
+            "CE OI": ce_oi,
+            "CE OI Change": ce_oi - ce_prev_oi if ce_oi is not None and ce_prev_oi is not None else None,
+            "CE IV": num(leg_value(ce, "iv", "implied_volatility")),
+            "CE Delta": get_greeks(ce, "delta"),
+            "CE Gamma": get_greeks(ce, "gamma"),
+            "CE Theta": get_greeks(ce, "theta"),
+            "CE Vega": get_greeks(ce, "vega"),
 
-            instrument_id = field(
-                leg,
-                "instrument_id",
-                "security_id",
-                "id"
-            )
+            "PE LTP": num(leg_value(pe, "last_price", "ltp", "last_trade_price")),
+            "PE Volume": num(leg_value(pe, "volume", "volume_today", "total_volume")),
+            "PE OI": pe_oi,
+            "PE OI Change": pe_oi - pe_prev_oi if pe_oi is not None and pe_prev_oi is not None else None,
+            "PE IV": num(leg_value(pe, "iv", "implied_volatility")),
+            "PE Delta": get_greeks(pe, "delta"),
+            "PE Gamma": get_greeks(pe, "gamma"),
+            "PE Theta": get_greeks(pe, "theta"),
+            "PE Vega": get_greeks(pe, "vega"),
+        })
 
-            premium_raw = num(
-                field(
-                    leg,
-                    "last_trade_price",
-                    "ltp",
-                    "last_price"
-                )
-            )
-
-            premium = (
-                premium_raw / 100
-                if premium_raw is not None
-                else None
-            )
-
-            oi = num(
-                field(
-                    leg,
-                    "open_interest",
-                    "oi",
-                    default=0
-                ),
-                0
-            )
-
-            previous_oi = num(
-                field(
-                    leg,
-                    "prev_open_interest",
-                    "previous_open_interest",
-                    "oi_previous",
-                    default=0
-                ),
-                0
-            )
-
-            volume = num(
-                field(
-                    leg,
-                    "volume_today",
-                    "volume",
-                    default=0
-                ),
-                0
-            )
-
-            iv = num(
-                field(
-                    leg,
-                    "implied_volatility",
-                    "iv"
-                )
-            )
-
-            row = {
-                "Strike": strike,
-                "Option": side,
-                "Instrument ID": instrument_id,
-                "Premium": premium,
-                "Volume": volume,
-                "OI": oi,
-                "OI Change": oi - previous_oi,
-                "IV": iv,
-                "Delta": get_greeks(leg, "delta"),
-                "Gamma": get_greeks(leg, "gamma"),
-                "Theta": get_greeks(leg, "theta"),
-                "Vega": get_greeks(leg, "vega"),
-            }
-
-            rows.append(row)
-
-            if instrument_id is not None:
-                choices.append(str(instrument_id))
-
-    if not rows:
-        return None, None, None, []
-
-    df = pd.DataFrame(rows)
-
-    ce_oi = df.loc[
-        df["Option"] == "CE", "OI"
-    ].sum()
-
-    pe_oi = df.loc[
-        df["Option"] == "PE", "OI"
-    ].sum()
-
-    pcr = pe_oi / ce_oi if ce_oi > 0 else None
-
-    oi_bias = (
-        "PUT OI अधिक"
-        if pe_oi > ce_oi
-        else "CALL OI अधिक"
-        if ce_oi > pe_oi
-        else "NEUTRAL"
-    )
-
-    return pcr, oi_bias, df, choices
+    return pd.DataFrame(results)
 
 
-def expiry_is_today(value):
-    if not value:
+def expiry_is_today(expiry):
+    if not expiry:
         return False
 
     try:
-        if isinstance(value, datetime):
-            expiry = value.date()
-        else:
-            expiry = datetime.strptime(
-                str(value)[:10],
-                "%Y-%m-%d"
+        if isinstance(expiry, (int, float)):
+            expiry_date = datetime.fromtimestamp(
+                expiry / 1000, tz=ZoneInfo("Asia/Kolkata")
             ).date()
+        else:
+            expiry_date = pd.to_datetime(expiry).date()
 
-        return expiry == datetime.now(IST).date()
+        today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+        return expiry_date == today
 
     except Exception:
         return False
 
 
-def zero_hero_scan(df, spot, direction, expiry_today):
-    if df is None or df.empty or spot is None:
-        return pd.DataFrame()
+def zero_hero_scan(chain_df, spot_price=None, expiry_mode=False):
+    if chain_df is None or chain_df.empty:
+        return {
+            "status": "RED",
+            "message": "Option Chain data available nahi hai.",
+            "candidates": pd.DataFrame()
+        }
 
-    results = []
+    candidates = []
 
-    theta_limit = 0.20 if expiry_today else 0.12
+    for _, row in chain_df.iterrows():
+        for side in ("CE", "PE"):
+            premium = num(row.get(f"{side} LTP"))
+            volume = num(row.get(f"{side} Volume"))
+            oi = num(row.get(f"{side} OI"))
+            oi_change = num(row.get(f"{side} OI Change"))
+            iv = num(row.get(f"{side} IV"))
+            delta = num(row.get(f"{side} Delta"))
+            gamma = num(row.get(f"{side} Gamma"))
+            theta = num(row.get(f"{side} Theta"))
 
-    for _, row in df.iterrows():
-        strike = num(row["Strike"])
-        side = row["Option"]
+            if any(v is None for v in [premium, volume, oi, iv, delta, gamma, theta]):
+                continue
 
-        premium = num(row["Premium"])
-        delta = num(row["Delta"])
-        gamma = num(row["Gamma"])
-        theta = num(row["Theta"])
-        iv = num(row["IV"])
-        volume = num(row["Volume"])
-        oi = num(row["OI"])
+            if premium <= 0 or volume <= 0 or oi <= 0:
+                continue
 
-        if strike is None:
-            continue
+            score = 0
+            reasons = []
 
-        # केवल OTM विकल्प
-        if side == "CE" and strike <= spot:
-            continue
+            abs_delta = abs(delta)
 
-        if side == "PE" and strike >= spot:
-            continue
+            if 0.20 <= abs_delta <= 0.65:
+                score += 2
+                reasons.append("Delta suitable")
 
-        required = [
-            premium, delta, gamma, theta,
-            iv, volume, oi
-        ]
+            if gamma > 0:
+                score += 1
+                reasons.append("Gamma positive")
 
-        if any(value is None for value in required):
-            results.append({
-                "Strike": strike,
-                "Option": side,
+            if theta < 0:
+                score += 1
+                reasons.append("Theta checked")
+
+            if 5 <= iv <= 60:
+                score += 1
+                reasons.append("IV range suitable")
+
+            if volume >= 1000:
+                score += 2
+                reasons.append("Volume active")
+
+            if oi_change is not None and oi_change > 0:
+                score += 2
+                reasons.append("OI increasing")
+
+            if expiry_mode:
+                if abs_delta >= 0.30:
+                    score += 1
+                    reasons.append("Expiry mode Delta check")
+
+                if premium <= 200:
+                    score += 1
+                    reasons.append("Expiry premium check")
+
+            if score >= 7:
+                status = "GREEN"
+            elif score >= 4:
+                status = "YELLOW"
+            else:
+                status = "RED"
+
+            candidates.append({
+                "Status": status,
+                "Side": side,
+                "Strike": row.get("Strike"),
                 "Premium": premium,
+                "Score": score,
+                "Volume": volume,
+                "OI": oi,
+                "OI Change": oi_change,
+                "IV": iv,
                 "Delta": delta,
                 "Gamma": gamma,
                 "Theta": theta,
-                "IV": iv,
-                "Volume": volume,
-                "OI": oi,
-                "Score": 0,
-                "Signal": "RED",
-                "Reason": "Data missing",
+                "Reasons": ", ".join(reasons)
             })
-            continue
 
-        correct_direction = (
-            (side == "CE" and direction == "BULLISH")
-            or
-            (side == "PE" and direction == "BEARISH")
-        )
+    if not candidates:
+        return {
+            "status": "RED",
+            "message": "Valid option data nahi mila. Scanner signal nahi de raha.",
+            "candidates": pd.DataFrame()
+        }
 
-        score = 0
-        reasons = []
+    result_df = pd.DataFrame(candidates)
+    result_df = result_df.sort_values(
+        by="Score", ascending=False
+    ).reset_index(drop=True)
 
-        if correct_direction:
-            score += 20
-        else:
-            reasons.append("Direction mismatch")
+    best = result_df.iloc[0]
 
-        if 0.08 <= abs(delta) <= 0.35:
-            score += 15
-        else:
-            reasons.append("Delta range")
-
-        if gamma > 0:
-            score += 15
-        else:
-            reasons.append("Gamma weak")
-
-        theta_burden = (
-            abs(theta) / premium
-            if premium > 0
-            else 999
-        )
-
-        if theta < 0 and theta_burden <= theta_limit:
-            score += 20
-        else:
-            reasons.append("Theta risk")
-
-        if 0 < iv < 300:
-            score += 10
-        else:
-            reasons.append("IV invalid")
-
-        if volume > 0:
-            score += 10
-        else:
-            reasons.append("Volume missing")
-
-        if oi > 0:
-            score += 10
-        else:
-            reasons.append("OI missing")
-
-        green_allowed = (
-            correct_direction
-            and premium > 0
-            and 0.08 <= abs(delta) <= 0.35
-            and gamma > 0
-            and theta < 0
-            and theta_burden <= theta_limit
-            and 0 < iv < 300
-            and volume > 0
-            and oi > 0
-            and score >= 85
-        )
-
-        if green_allowed:
-            signal = "GREEN"
-        elif score >= 55:
-            signal = "YELLOW"
-        else:
-            signal = "RED"
-
-        results.append({
-            "Strike": strike,
-            "Option": side,
-            "Premium": premium,
-            "Delta": delta,
-            "Gamma": gamma,
-            "Theta": theta,
-            "IV": iv,
-            "Volume": volume,
-            "OI": oi,
-            "Score": score,
-            "Signal": signal,
-            "Reason": ", ".join(reasons) if reasons else "Setup suitable",
-        })
-
-    return pd.DataFrame(results)
+    return {
+        "status": best["Status"],
+        "message": f'{best["Side"]} {best["Strike"]} | Score: {best["Score"]}',
+        "candidates": result_df
+        }
     st.title("🚀 MS AI – AI Trading Dashboard")
-st.caption("NIFTY 50 | SENSEX | CE / PE")
 
-st.info(
-    "MS AI संकेत दिखाता है। यह अपने आप कोई ऑर्डर नहीं लगाएगा।"
-)
+IST = ZoneInfo("Asia/Kolkata")
 
-c1, c2, c3 = st.columns(3)
-c1.metric("Stop Loss", "10 Points")
-c2.metric("Target 1", "+20 Points")
-c3.metric("Target 2", "+30 Points")
+st_autorefresh(interval=5000, key="ms_ai_refresh")
 
-st.divider()
-
-market_name = st.selectbox(
+# INDEX SELECTION
+index_name = st.selectbox(
     "Index चुनें",
-    list(INDEXES.keys())
+    ["NIFTY 50", "SENSEX"]
 )
 
-instrument_id = INDEXES[market_name]
-
-st.write(
-    f"Selected: {market_name} | ID: {instrument_id}"
+instrument_id = st.number_input(
+    "Index Instrument ID",
+    min_value=1,
+    value=13 if index_name == "NIFTY 50" else 736320,
+    step=1
 )
 
-st.divider()
+st.caption(f"Selected Index: {index_name} | Instrument ID: {int(instrument_id)}")
 
-st.subheader("Sahi API Connection")
+# API CONNECTION
+if STATE["api"] is None:
+    if st.button("🔌 Connect Sahi API"):
+        try:
+            api_key = st.secrets["SAHI_API_KEY_ID"]
+            api_secret = st.secrets["SAHI_API_SECRET"]
+
+            if connect_api(api_key, api_secret):
+                st.success("Sahi API Connected")
+                st.rerun()
+            else:
+                st.error("API connection nahi hua.")
+
+        except Exception as e:
+            st.error(f"API Error: {e}")
 
 if STATE["api"] is None:
-    try:
-        api_key = st.secrets["SAHI_API_KEY_ID"]
-        api_secret = st.secrets["SAHI_API_SECRET"]
+    st.warning("Pehle Sahi API connect karein.")
+    st.stop()
 
-        STATE["api"] = SahiAPI.from_credentials(
-            key_id=api_key,
-            secret=api_secret
-        )
+# LIVE PRICE
+try:
+    spot_price = fetch_live_price(int(instrument_id))
 
-        st.success("Sahi API Connected")
+    if spot_price is not None:
+        st.metric("LIVE INDEX PRICE", f"₹ {spot_price:.2f}")
+    else:
+        st.warning("Live price abhi available nahi hai.")
 
-    except Exception as error:
-        st.error("API Connection Failed")
-        st.code(str(error))
-
-if STATE["api"] is not None:
-    try:
-        start_feed(instrument_id)
-        st.success("Live Feed Started")
-    except Exception as error:
-        STATE["feed_error"] = str(error)
-        st.error("Live Feed Error")
-        st.code(str(error))
-
-st_autorefresh(
-    interval=1000,
-    key="ms_ai_refresh"
-)
-
-if st.button("🔄 Refresh"):
-    st.rerun()
-
-if STATE["feed_error"]:
-    st.warning(STATE["feed_error"])
+except Exception as e:
+    spot_price = None
+    st.error(f"Live Price Error: {e}")
 
 st.divider()
 
-st.subheader("Live Index Price")
+# MULTI TIMEFRAME TREND
+st.subheader("📊 Multi Timeframe Trend")
 
-spot = get_live_price(instrument_id)
-index_fresh = spot is not None
+timeframes = [
+    ("30 Minutes", 30),
+    ("15 Minutes", 15),
+    ("5 Minutes", 5),
+    ("3 Minutes", 3)
+]
 
-if index_fresh:
-    st.metric(
-        market_name,
-        f"₹{spot:.2f}"
-    )
-else:
-    st.warning("Fresh live index price उपलब्ध नहीं है।")
+trend_values = {}
 
-st.divider()
+cols = st.columns(4)
 
-st.subheader("Live Trend – EMA 9 / EMA 20")
-
-trends = {}
-
-trend_columns = st.columns(4)
-
-for i, frame in enumerate(FRAMES):
-    trends[frame] = "WAIT"
-
+for i, (label, size) in enumerate(timeframes):
     try:
-        cache_key = (instrument_id, frame)
+        candles = fetch_candles(int(instrument_id), size)
 
-        cached = STATE["candles"].get(cache_key)
-        cached_at = STATE["candles_at"].get(cache_key, 0)
-
-        if cached is None or time.time() - cached_at > 60:
-            candles = fetch_candles(
-                instrument_id,
-                frame
-            )
-
+        if candles is not None and not candles.empty:
             candles = add_indicators(candles)
+            trend = get_trend(candles)
+        else:
+            trend = "DATA NOT AVAILABLE"
 
-            if not candles.empty:
-                STATE["candles"][cache_key] = candles
-                STATE["candles_at"][cache_key] = time.time()
-                cached = candles
+    except Exception:
+        trend = "DATA NOT AVAILABLE"
 
-        trends[frame] = get_trend(cached)
+    trend_values[size] = trend
 
-    except Exception as error:
-        st.warning(f"{frame} Error: {error}")
+    with cols[i]:
+        st.write(f"**{label}**")
 
-    trend_columns[i].metric(
-        frame,
-        trends[frame]
-    )
+        if trend == "BULLISH":
+            st.success("BULLISH")
+        elif trend == "BEARISH":
+            st.error("BEARISH")
+        else:
+            st.warning(str(trend))
 
+# FINAL SIGNAL
 st.divider()
+st.subheader("🎯 MS AI Trading Signal")
 
-st.subheader("Option Chain")
+main_trends = [
+    trend_values.get(30),
+    trend_values.get(15),
+    trend_values.get(5)
+]
 
-if (
-    STATE["chain"] is None
-    or time.time() - STATE["chain_at"] > 60
-):
-    try:
-        STATE["chain"] = fetch_option_chain(instrument_id)
-        STATE["chain_at"] = time.time()
-        STATE["chain_error"] = None
+entry_trend = trend_values.get(3)
 
-    except Exception as error:
-        STATE["chain_error"] = str(error)
+if all(x == "BULLISH" for x in main_trends) and entry_trend == "BULLISH":
+    signal = "BUY CE"
+    st.success("🟢 BUY CE SIGNAL")
 
-if STATE["chain_error"]:
-    st.error("Option Chain Error")
-    st.code(STATE["chain_error"])
-
-chain = STATE["chain"]
-
-pcr = None
-oi_bias = None
-option_df = None
-option_ids = []
-
-if chain:
-    pcr, oi_bias, option_df, option_ids = build_chain_table(chain)
-
-    if option_df is not None:
-        m1, m2 = st.columns(2)
-
-        m1.metric(
-            "PCR",
-            f"{pcr:.2f}" if pcr is not None else "N/A"
-        )
-
-        m2.metric("OI Bias", oi_bias)
-
-        st.dataframe(
-            option_df,
-            use_container_width=True,
-            hide_index=True
-        )
-
-    with st.expander("Option Chain Diagnostic"):
-        st.write("Chain keys:")
-        st.write(list(chain.keys()))
-
-        strikes = field(chain, "strikes", default=[])
-
-        if strikes:
-            st.json(strikes[0])
-
-st.divider()
-
-st.subheader("Zero Hero Scanner")
-
-expiry_value = field(
-    chain,
-    "expiry",
-    "expiry_date",
-    "expiryDate"
-) if isinstance(chain, dict) else None
-
-expiry_today = expiry_is_today(expiry_value)
-
-if expiry_today:
-    st.warning("Expiry Mode")
-else:
-    st.info("Normal Mode")
-
-if (
-    trends["30m"] == "BULLISH"
-    and trends["15m"] == "BULLISH"
-    and trends["5m"] == "BULLISH"
-):
-    scanner_direction = "BULLISH"
-
-elif (
-    trends["30m"] == "BEARISH"
-    and trends["15m"] == "BEARISH"
-    and trends["5m"] == "BEARISH"
-):
-    scanner_direction = "BEARISH"
+elif all(x == "BEARISH" for x in main_trends) and entry_trend == "BEARISH":
+    signal = "BUY PE"
+    st.error("🔴 BUY PE SIGNAL")
 
 else:
-    scanner_direction = "WAIT"
+    signal = "WAIT"
+    st.warning("🟡 WAIT – Sabhi timeframe ki direction ek nahi hai.")
 
-st.write("Scanner Direction:", scanner_direction)
+st.write(f"**Current Signal: {signal}**")
 
-chain_fresh = (
-    chain is not None
-    and STATE["chain_error"] is None
-    and time.time() - STATE["chain_at"] <= 90
-)
+st.caption("Stop Loss: 10 points on CE/PE premium")
+st.caption("Target 1: +20 points | Target 2: +30 points")
 
-if (
-    market_open()
-    and index_fresh
-    and chain_fresh
-    and option_df is not None
-    and not option_df.empty
-    and scanner_direction != "WAIT"
-):
-    scan_df = zero_hero_scan(
-        option_df,
-        spot,
-        scanner_direction,
-        expiry_today
-    )
+# OPTION CHAIN
+st.divider()
+st.subheader("📋 Option Chain")
 
-    if not scan_df.empty:
-        scan_df = scan_df.sort_values(
-            "Score",
-            ascending=False
-        )
+try:
+    chain = fetch_option_chain(int(instrument_id))
 
-        def color_signal(value):
-            if value == "GREEN":
-                return (
-                    "background-color: #087f23;"
-                    "color: white; font-weight: bold"
-                )
+    if chain:
+        chain_df = build_chain_table(chain)
 
-            if value == "YELLOW":
-                return (
-                    "background-color: #f9a825;"
-                    "color: black; font-weight: bold"
-                )
-
-            return (
-                "background-color: #c62828;"
-                "color: white; font-weight: bold"
+        if not chain_df.empty:
+            st.dataframe(
+                chain_df,
+                use_container_width=True,
+                hide_index=True
             )
 
-        st.dataframe(
-            scan_df.style.map(
-                color_signal,
-                subset=["Signal"]
-            ),
-            use_container_width=True,
-            hide_index=True
-        )
+            # PCR
+            ce_oi_total = pd.to_numeric(
+                chain_df["CE OI"], errors="coerce"
+            ).sum()
 
-        best = scan_df.iloc[0]
+            pe_oi_total = pd.to_numeric(
+                chain_df["PE OI"], errors="coerce"
+            ).sum()
 
-        if best["Signal"] == "GREEN":
-            st.success(
-                f"🟢 GREEN Candidate: "
-                f"{best['Strike']} {best['Option']} "
-                f"| Score: {best['Score']}"
-            )
+            pcr = pe_oi_total / ce_oi_total if ce_oi_total > 0 else None
 
-        elif best["Signal"] == "YELLOW":
-            st.warning(
-                f"🟡 WAIT: {best['Strike']} {best['Option']} "
-                f"| Score: {best['Score']}"
-            )
+            if pcr is not None:
+                st.metric("PCR", f"{pcr:.2f}")
+            else:
+                st.warning("PCR data available nahi hai.")
 
         else:
-            st.error("🔴 मजबूत Zero Hero setup नहीं मिला।")
+            st.warning("Option Chain data nahi mila.")
 
     else:
-        st.warning("अभी योग्य OTM विकल्प नहीं मिला।")
+        st.warning("Option Chain abhi available nahi hai.")
 
-else:
-    st.warning(
-        "Fresh live data और तीनों timeframe की एक दिशा जरूरी है। "
-        "अभी GREEN संकेत नहीं दिखाया जाएगा।"
-    )
+except Exception as e:
+    st.error(f"Option Chain Error: {e}")
+
+# ZERO HERO SCANNER
+st.divider()
+st.subheader("⚡ ZERO HERO SCANNER")
+
+expiry_mode = st.checkbox("Expiry Mode")
+
+try:
+    if "chain_df" in locals() and not chain_df.empty:
+        scan = zero_hero_scan(
+            chain_df,
+            spot_price,
+            expiry_mode
+        )
+
+        if scan["status"] == "GREEN":
+            st.success("🟢 GREEN – Potential Candidate")
+        elif scan["status"] == "YELLOW":
+            st.warning("🟡 YELLOW – Wait")
+        else:
+            st.error("🔴 RED – Weak Setup / Data Missing")
+
+        st.write(scan["message"])
+
+        if not scan["candidates"].empty:
+            st.dataframe(
+                scan["candidates"],
+                use_container_width=True,
+                hide_index=True
+            )
+    else:
+        st.warning("Scanner ke liye Option Chain data zaroori hai.")
+
+except Exception as e:
+    st.error(f"Zero Hero Scanner Error: {e}")
 
 st.divider()
 
-st.subheader("MS AI Trading Signal")
-
-if not market_open():
-    st.warning("Market बंद है – NO TRADE")
-
-elif not index_fresh:
-    st.warning("Live index data नहीं है – NO TRADE")
-
-elif (
-    all(trends[f] == "BULLISH" for f in MAIN_FRAMES)
-    and trends["3m"] == "BULLISH"
-):
-    st.success("🟢 BUY CE Signal")
-
-elif (
-    all(trends[f] == "BEARISH" for f in MAIN_FRAMES)
-    and trends["3m"] == "BEARISH"
-):
-    st.error("🔴 BUY PE Signal")
-
-else:
-    st.info("NO TRADE – Setup पूरा नहीं है।")
-
-st.caption(
-    "MS AI केवल संकेत और जानकारी दिखाता है। "
-    "ऑर्डर लगाने से पहले Sahi में contract, "
-    "premium और जोखिम स्वयं जाँचें।"
-)
+st.caption("MS AI केवल संकेत और जानकारी दिखाता है।")
+st.caption("ऑर्डर लगाने से पहले Sahi में contract, premium और जोखिम स्वयं जाँचें।")
+st.caption("GREEN लाभ की गारंटी नहीं है। बाजार में जोखिम रहता है।")
+    
