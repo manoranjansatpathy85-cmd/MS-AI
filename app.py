@@ -985,4 +985,5 @@ else:
     else:
 
         st.info(
-            "Option contract की जानकारी उपलब्ध नहीं है। कृपया Sahi Option Chain में उपलब्ध contract जाँचें।"
+    "Option contract की जानकारी उपलब्ध नहीं है। कृपया Sahi Option Chain में उपलब्ध contract जाँचें।"
+)
