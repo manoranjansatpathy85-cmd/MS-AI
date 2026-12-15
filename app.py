@@ -299,6 +299,19 @@ def fetch_option_chain(instrument_id):
 
     return num(field(greeks, name, name.lower()))
 
+def get_greeks(leg, greek):
+    if not isinstance(leg, dict):
+        return None
+
+    greeks = leg.get("greeks", {})
+
+    if not isinstance(greeks, dict):
+        return None
+
+    value = greeks.get(greek)
+
+    return num(value)
+
 
 def build_chain_table(chain):
     strikes = field(chain, "strikes", default=[])
