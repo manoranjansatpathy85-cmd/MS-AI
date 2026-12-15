@@ -273,7 +273,7 @@ def get_trend(data):
     if None in (close, ema9, ema20):
         return "WAIT"
 
-    if close < ema9 < ema20:
+if close < ema9 < ema20:
     return "BEARISH"
 
 return "SIDEWAYS"
