@@ -317,10 +317,12 @@ def build_chain_table(chain):
             "PE Theta": get_greek(pe, "theta"),
 
             "PE Vega": get_greek(pe, "vega"),
-        })
+                })
 
     return pd.DataFrame(rows)
- def calculate_pcr(chain_df):
+
+
+def calculate_pcr(chain_df):
     if chain_df.empty:
         return None
 
