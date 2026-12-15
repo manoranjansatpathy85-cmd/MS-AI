@@ -280,6 +280,7 @@ def get_trend(data):
         return "BEARISH"
 
     return "SIDEWAYS"
+    
     def fetch_option_chain(instrument_id):
         try:
             response = STATE["api"].get_option_chain(
