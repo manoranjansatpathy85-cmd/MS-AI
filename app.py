@@ -358,7 +358,7 @@ def build_chart(data, frame, signal):
         )
         return
 
-    chart_data = data.tail(150).copy()
+    chart_data = data.copy()
 
     fig = go.Figure()
 
