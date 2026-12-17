@@ -879,7 +879,7 @@ st.caption(
 )
 
 st_autorefresh(
-    interval=5000,
+    interval=30000,
     key="ms_ai_refresh"
 )
 
