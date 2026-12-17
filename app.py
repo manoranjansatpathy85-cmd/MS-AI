@@ -137,13 +137,18 @@ def fetch_live_price(instrument_id):
 # CANDLE DATA
 # -----------------------------
 
-def fetch_candles(instrument_id, frame):
+
+def fetch_candles(instrument_id, frame, from_ms=None, to_ms=None):
 
     now_ms = int(time.time() * 1000)
 
-    from_ms = now_ms - (
-        8 * 24 * 60 * 60 * 1000
-    )
+    if to_ms is None:
+        to_ms = now_ms
+
+    if from_ms is None:
+        from_ms = to_ms - (
+            8 * 24 * 60 * 60 * 1000
+        )
 
     wait_time = 0.55 - (
         time.time() -
@@ -153,17 +158,14 @@ def fetch_candles(instrument_id, frame):
     if wait_time > 0:
         time.sleep(wait_time)
 
-    response = st.session_state.api.get_candles(
+    candles = st.session_state.api.get_candle_history(
         instrument_id=int(instrument_id),
         size=frame,
         from_ms=from_ms,
-        to_ms=now_ms,
-        include_partial=False
+        to_ms=to_ms
     )
 
     st.session_state.last_candle_request = time.time()
-
-    candles = response.get("candles", [])
 
     if not candles:
         return pd.DataFrame()
@@ -190,7 +192,6 @@ def fetch_candles(instrument_id, frame):
         "low",
         "close"
     ]:
-
         data[column] = (
             pd.to_numeric(
                 data[column],
@@ -220,6 +221,7 @@ def fetch_candles(instrument_id, frame):
     ).reset_index(drop=True)
 
     return data
+
 
 
 # -----------------------------
