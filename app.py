@@ -16,7 +16,6 @@ TARGET_1 = 20
 TARGET_2 = 30
 
 TIMEFRAMES = [
-    ("1 Day", "1d"),
     ("30 Minutes", "30m"),
     ("15 Minutes", "15m"),
     ("5 Minutes", "5m"),
