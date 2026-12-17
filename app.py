@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from sahiapi import SahiAPI
@@ -32,19 +32,32 @@ st.set_page_config(
 )
 
 
+# -----------------------------
+# BASIC FUNCTIONS
+# -----------------------------
+
 def num(value, default=None):
     try:
         if value is None:
             return default
-        return float(value)
+
+        result = float(value)
+
+        if pd.isna(result):
+            return default
+
+        return result
+
     except (TypeError, ValueError):
         return default
 
 
 def rupees(value):
     value = num(value)
+
     if value is None:
         return None
+
     return value / 100
 
 
@@ -63,6 +76,10 @@ def get_state():
 get_state()
 
 
+# -----------------------------
+# API CONNECTION
+# -----------------------------
+
 def connect_api(key_id, secret):
     return SahiAPI.from_credentials(
         key_id=key_id.strip(),
@@ -71,15 +88,19 @@ def connect_api(key_id, secret):
 
 
 def find_index_id(api, index_name):
+
     instruments = api.get_instruments()
 
     if index_name == "NIFTY 50":
+
         matches = [
             item for item in instruments
             if str(item.get("company_name", "")).strip().lower()
             == "nifty 50"
         ]
+
     else:
+
         matches = [
             item for item in instruments
             if str(item.get("company_name", "")).strip().lower()
@@ -95,11 +116,13 @@ def find_index_id(api, index_name):
 
 
 def fetch_live_price(instrument_id):
+
     response = st.session_state.api.get_ltp(
         int(instrument_id)
     )
 
     data = response.get("data", {})
+
     quote = data.get(str(instrument_id))
 
     if not quote:
@@ -110,9 +133,17 @@ def fetch_live_price(instrument_id):
     )
 
 
+# -----------------------------
+# CANDLE DATA
+# -----------------------------
+
 def fetch_candles(instrument_id, frame):
+
     now_ms = int(time.time() * 1000)
-    from_ms = now_ms - (8 * 24 * 60 * 60 * 1000)
+
+    from_ms = now_ms - (
+        8 * 24 * 60 * 60 * 1000
+    )
 
     wait_time = 0.55 - (
         time.time() -
@@ -149,12 +180,23 @@ def fetch_candles(instrument_id, frame):
         ]
     )
 
-    data = data.sort_values("timestamp").reset_index(
-        drop=True
-    )
+    data = data.sort_values(
+        "timestamp"
+    ).reset_index(drop=True)
 
-    for column in ["open", "high", "low", "close"]:
-        data[column] = data[column].astype(float) / 100
+    for column in [
+        "open",
+        "high",
+        "low",
+        "close"
+    ]:
+
+        data[column] = (
+            pd.to_numeric(
+                data[column],
+                errors="coerce"
+            ) / 100
+        )
 
     data["volume"] = pd.to_numeric(
         data["volume"],
@@ -167,10 +209,25 @@ def fetch_candles(instrument_id, frame):
         utc=True
     ).dt.tz_convert(IST)
 
+    data = data.dropna(
+        subset=[
+            "timestamp",
+            "open",
+            "high",
+            "low",
+            "close"
+        ]
+    ).reset_index(drop=True)
+
     return data
 
 
+# -----------------------------
+# EMA + VWAP INDICATORS
+# -----------------------------
+
 def add_indicators(data):
+
     if data.empty:
         return data
 
@@ -186,8 +243,49 @@ def add_indicators(data):
         adjust=False
     ).mean()
 
+    data["volume"] = pd.to_numeric(
+        data["volume"],
+        errors="coerce"
+    )
+
+    typical_price = (
+        data["high"] +
+        data["low"] +
+        data["close"]
+    ) / 3
+
+    data["PV"] = (
+        typical_price * data["volume"]
+    )
+
+    # VWAP har trading day par reset hoga.
+    session_date = data["timestamp"].dt.date
+
+    cumulative_pv = (
+        data["PV"]
+        .groupby(session_date)
+        .cumsum()
+    )
+
+    cumulative_volume = (
+        data["volume"]
+        .groupby(session_date)
+        .cumsum()
+    )
+
+    data["VWAP"] = (
+        cumulative_pv /
+        cumulative_volume.where(
+            cumulative_volume > 0
+        )
+    )
+
     return data
 
+
+# -----------------------------
+# TREND ANALYSIS
+# -----------------------------
 
 def get_trend(data):
     if data.empty or len(data) < 20:
@@ -195,20 +293,221 @@ def get_trend(data):
 
     last = data.iloc[-1]
 
-    close = last["close"]
-    ema9 = last["EMA 9"]
-    ema20 = last["EMA 20"]
+    close = num(last["close"])
+    ema9 = num(last["EMA 9"])
+    ema20 = num(last["EMA 20"])
+    vwap = num(last["VWAP"])
 
-    if close > ema9 > ema20:
+    if any(
+        value is None
+        for value in [close, ema9, ema20, vwap]
+    ):
+        return "VWAP DATA NOT AVAILABLE"
+
+    # EMA + VWAP confirmation
+
+    if close > ema9 > ema20 and close > vwap:
         return "BULLISH"
 
-    if close < ema9 < ema20:
+    if close < ema9 < ema20 and close < vwap:
         return "BEARISH"
 
     return "SIDEWAYS"
 
 
+def get_market_direction(trend_values):
+
+    main_trends = [
+        trend_values.get("30m"),
+        trend_values.get("15m"),
+        trend_values.get("5m"),
+    ]
+
+    entry_trend = trend_values.get("3m")
+
+    if all(
+        value == "BULLISH"
+        for value in main_trends
+    ):
+
+        if entry_trend == "BULLISH":
+            return "BUY CE"
+
+    if all(
+        value == "BEARISH"
+        for value in main_trends
+    ):
+
+        if entry_trend == "BEARISH":
+            return "BUY PE"
+
+    return "WAIT"
+
+
+# -----------------------------
+# TRADINGVIEW STYLE CHART
+# -----------------------------
+
+def build_chart(data, frame, signal):
+
+    if data.empty:
+        st.warning(
+            f"{frame} chart data available nahi hai."
+        )
+        return
+
+    chart_data = data.tail(150).copy()
+
+    fig = go.Figure()
+
+    # Candlestick
+
+    fig.add_trace(
+        go.Candlestick(
+            x=chart_data["timestamp"],
+            open=chart_data["open"],
+            high=chart_data["high"],
+            low=chart_data["low"],
+            close=chart_data["close"],
+            name="Candles"
+        )
+    )
+
+    # EMA 9
+
+    fig.add_trace(
+        go.Scatter(
+            x=chart_data["timestamp"],
+            y=chart_data["EMA 9"],
+            mode="lines",
+            name="EMA 9",
+            line=dict(width=2)
+        )
+    )
+
+    # EMA 20
+
+    fig.add_trace(
+        go.Scatter(
+            x=chart_data["timestamp"],
+            y=chart_data["EMA 20"],
+            mode="lines",
+            name="EMA 20",
+            line=dict(width=2)
+        )
+    )
+
+    # VWAP
+
+    fig.add_trace(
+        go.Scatter(
+            x=chart_data["timestamp"],
+            y=chart_data["VWAP"],
+            mode="lines",
+            name="VWAP",
+            line=dict(
+                width=2,
+                dash="dash"
+            )
+        )
+    )
+
+    # Current trading day High / Low
+
+    last_date = chart_data[
+        "timestamp"
+    ].dt.date.iloc[-1]
+
+    today_data = chart_data[
+        chart_data["timestamp"].dt.date == last_date
+    ]
+
+    if not today_data.empty:
+
+        day_high = today_data["high"].max()
+        day_low = today_data["low"].min()
+
+        fig.add_hline(
+            y=day_high,
+            line_dash="dot",
+            annotation_text="Day High"
+        )
+
+        fig.add_hline(
+            y=day_low,
+            line_dash="dot",
+            annotation_text="Day Low"
+        )
+
+    # Signal marker only on 3-minute entry chart
+
+    if frame == "3m" and signal in [
+        "BUY CE",
+        "BUY PE"
+    ]:
+
+        last = chart_data.iloc[-1]
+
+        marker_color = (
+            "green"
+            if signal == "BUY CE"
+            else "red"
+        )
+
+        fig.add_trace(
+            go.Scatter(
+                x=[last["timestamp"]],
+                y=[last["close"]],
+                mode="markers+text",
+                name=signal,
+                text=[signal],
+                textposition="top center",
+                marker=dict(
+                    size=14,
+                    color=marker_color,
+                    symbol=(
+                        "triangle-up"
+                        if signal == "BUY CE"
+                        else "triangle-down"
+                    )
+                )
+            )
+        )
+
+    fig.update_layout(
+        title=f"{frame} Trading Chart",
+        xaxis_title="Time",
+        yaxis_title="Price",
+        height=550,
+        xaxis_rangeslider_visible=False,
+        hovermode="x unified",
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="left",
+            x=0
+        ),
+        margin=dict(
+            l=20,
+            r=20,
+            t=70,
+            b=20
+        )
+    )
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
+
+
+# -----------------------------
+# OPTION CHAIN
+# -----------------------------
+
 def fetch_option_expiries(instrument_id):
+
     response = st.session_state.api.get_option_expiries(
         int(instrument_id)
     )
@@ -217,6 +516,7 @@ def fetch_option_expiries(instrument_id):
 
 
 def fetch_option_chain(instrument_id, expiry):
+
     return st.session_state.api.get_option_chain(
         int(instrument_id),
         expiry=expiry
@@ -224,6 +524,7 @@ def fetch_option_chain(instrument_id, expiry):
 
 
 def leg_value(leg, key):
+
     if not isinstance(leg, dict):
         return None
 
@@ -231,6 +532,7 @@ def leg_value(leg, key):
 
 
 def get_greek(leg, name):
+
     if not isinstance(leg, dict):
         return None
 
@@ -240,35 +542,50 @@ def get_greek(leg, name):
 
 
 def build_chain_table(chain):
+
     rows = []
 
     for item in chain.get("strikes", []):
-        strike = rupees(item.get("strike"))
+
+        strike = rupees(
+            item.get("strike")
+        )
 
         ce = item.get("ce")
         pe = item.get("pe")
 
-        ce_oi = num(leg_value(ce, "open_interest"), 0)
-        pe_oi = num(leg_value(pe, "open_interest"), 0)
+        ce_oi = num(
+            leg_value(ce, "open_interest"),
+            0
+        )
+
+        pe_oi = num(
+            leg_value(pe, "open_interest"),
+            0
+        )
 
         ce_prev = num(
             leg_value(ce, "prev_open_interest")
         )
+
         pe_prev = num(
             leg_value(pe, "prev_open_interest")
         )
 
         ce_oi_change = (
             ce_oi - ce_prev
-            if ce_prev is not None else None
+            if ce_prev is not None
+            else None
         )
 
         pe_oi_change = (
             pe_oi - pe_prev
-            if pe_prev is not None else None
+            if pe_prev is not None
+            else None
         )
 
         rows.append({
+
             "Strike": strike,
 
             "CE LTP": rupees(
@@ -318,21 +635,28 @@ def build_chain_table(chain):
             "PE Theta": get_greek(pe, "theta"),
 
             "PE Vega": get_greek(pe, "vega"),
-                })
+
+        })
 
     return pd.DataFrame(rows)
 
+
+# -----------------------------
+# PCR AND OI
+# -----------------------------
 
 def calculate_pcr(chain_df):
     if chain_df.empty:
         return None
 
     ce_oi = pd.to_numeric(
-        chain_df["CE OI"], errors="coerce"
+        chain_df["CE OI"],
+        errors="coerce"
     ).fillna(0).sum()
 
     pe_oi = pd.to_numeric(
-        chain_df["PE OI"], errors="coerce"
+        chain_df["PE OI"],
+        errors="coerce"
     ).fillna(0).sum()
 
     if ce_oi == 0:
@@ -342,15 +666,18 @@ def calculate_pcr(chain_df):
 
 
 def calculate_oi_bias(chain_df):
+
     if chain_df.empty:
         return "DATA NOT AVAILABLE"
 
     ce_change = pd.to_numeric(
-        chain_df["CE OI Change"], errors="coerce"
+        chain_df["CE OI Change"],
+        errors="coerce"
     ).sum()
 
     pe_change = pd.to_numeric(
-        chain_df["PE OI Change"], errors="coerce"
+        chain_df["PE OI Change"],
+        errors="coerce"
     ).sum()
 
     if pd.isna(ce_change) or pd.isna(pe_change):
@@ -365,20 +692,28 @@ def calculate_oi_bias(chain_df):
     return "NEUTRAL"
 
 
+# -----------------------------
+# ZERO HERO OTM SCANNER
+# -----------------------------
+
 def zero_hero_scan(chain_df, spot_price, direction):
+
     if chain_df.empty or spot_price is None:
         return pd.DataFrame()
 
     candidates = []
 
     for _, row in chain_df.iterrows():
+
         strike = num(row["Strike"])
 
         if strike is None:
             continue
 
         for side in ["CE", "PE"]:
+
             if side == "CE":
+
                 if strike <= spot_price:
                     continue
 
@@ -396,6 +731,7 @@ def zero_hero_scan(chain_df, spot_price, direction):
                     continue
 
             else:
+
                 if strike >= spot_price:
                     continue
 
@@ -413,11 +749,21 @@ def zero_hero_scan(chain_df, spot_price, direction):
                     continue
 
             required = [
-                premium, volume, oi, oi_change,
-                iv, delta, gamma, theta, vega
+                premium,
+                volume,
+                oi,
+                oi_change,
+                iv,
+                delta,
+                gamma,
+                theta,
+                vega
             ]
 
-            if any(value is None for value in required):
+            if any(
+                value is None
+                for value in required
+            ):
                 continue
 
             if premium <= 0 or volume <= 0 or oi <= 0:
@@ -451,12 +797,15 @@ def zero_hero_scan(chain_df, spot_price, direction):
 
             if score >= 7:
                 status = "GREEN"
+
             elif score >= 5:
                 status = "YELLOW"
+
             else:
                 status = "RED"
 
             candidates.append({
+
                 "Status": status,
                 "Side": side,
                 "Strike": strike,
@@ -470,9 +819,13 @@ def zero_hero_scan(chain_df, spot_price, direction):
                 "Theta": theta,
                 "Vega": vega,
                 "Score": score,
+
                 "Stop Loss": premium - SL_POINTS,
+
                 "Target 1": premium + TARGET_1,
+
                 "Target 2": premium + TARGET_2,
+
             })
 
     if not candidates:
@@ -488,27 +841,12 @@ def zero_hero_scan(chain_df, spot_price, direction):
     return result
 
 
-def get_market_direction(trend_values):
-    main_trends = [
-        trend_values.get("30m"),
-        trend_values.get("15m"),
-        trend_values.get("5m"),
-    ]
-
-    entry_trend = trend_values.get("3m")
-
-    if all(value == "BULLISH" for value in main_trends):
-        if entry_trend == "BULLISH":
-            return "BUY CE"
-
-    if all(value == "BEARISH" for value in main_trends):
-        if entry_trend == "BEARISH":
-            return "BUY PE"
-
-    return "WAIT"
-
+# -----------------------------
+# MARKET HOURS
+# -----------------------------
 
 def market_open():
+
     now = datetime.now(IST)
 
     if now.weekday() >= 5:
@@ -516,19 +854,28 @@ def market_open():
 
     current_time = now.time()
 
-    return (
-        current_time >= datetime.strptime(
-            "09:15", "%H:%M"
-        ).time()
-        and current_time <= datetime.strptime(
-            "15:30", "%H:%M"
-        ).time()
-    )
+    start = datetime.strptime(
+        "09:15",
+        "%H:%M"
+    ).time()
+
+    end = datetime.strptime(
+        "15:30",
+        "%H:%M"
+    ).time()
+
+    return start <= current_time <= end
+
+
+# -----------------------------
+# MAIN DASHBOARD
+# -----------------------------
+
 st.title("🚀 MS AI – AI Trading Dashboard")
 
 st.caption(
     "NIFTY 50 / SENSEX | Live Market Analysis | "
-    "EMA 9 & EMA 20"
+    "EMA 9 + EMA 20 + VWAP"
 )
 
 st_autorefresh(
@@ -536,7 +883,13 @@ st_autorefresh(
     key="ms_ai_refresh"
 )
 
+
+# -----------------------------
+# SIDEBAR API
+# -----------------------------
+
 with st.sidebar:
+
     st.header("API Connection")
 
     api_key = st.text_input(
@@ -550,21 +903,39 @@ with st.sidebar:
     )
 
     if st.button("Connect API"):
+
         try:
-            api = connect_api(api_key, api_secret)
+
+            api = connect_api(
+                api_key,
+                api_secret
+            )
 
             st.session_state.api = api
+
             st.success("API Connected")
 
         except Exception as error:
+
             st.session_state.api = None
-            st.error(f"Connection Error: {error}")
+
+            st.error(
+                f"Connection Error: {error}"
+            )
 
 
 if st.session_state.api is None:
-    st.warning("पहले Sidebar में Sahi API Connect करें।")
+
+    st.warning(
+        "पहले Sidebar में Sahi API Connect करें।"
+    )
+
     st.stop()
 
+
+# -----------------------------
+# INDEX SELECTION
+# -----------------------------
 
 index_name = st.selectbox(
     "Select Index",
@@ -573,6 +944,7 @@ index_name = st.selectbox(
 
 
 try:
+
     instrument_id = find_index_id(
         st.session_state.api,
         index_name
@@ -583,15 +955,28 @@ try:
     )
 
 except Exception as error:
-    st.error(f"Index Error: {error}")
+
+    st.error(
+        f"Index Error: {error}"
+    )
+
     st.stop()
 
 
+# -----------------------------
+# LIVE PRICE
+# -----------------------------
+
 try:
-    spot_price = fetch_live_price(instrument_id)
+
+    spot_price = fetch_live_price(
+        instrument_id
+    )
 
     if spot_price is None:
+
         st.error("Live price नहीं मिला।")
+
         st.stop()
 
     st.metric(
@@ -600,26 +985,49 @@ try:
     )
 
 except Exception as error:
-    st.error(f"Live Price Error: {error}")
+
+    st.error(
+        f"Live Price Error: {error}"
+    )
+
     st.stop()
 
 
+# -----------------------------
+# TREND ANALYSIS
+# -----------------------------
+
 st.divider()
+
 st.subheader("Market Trend Analysis")
 
 trend_values = {}
+
+candle_data = {}
+
 trend_columns = st.columns(4)
 
+
 for i, (label, frame) in enumerate(TIMEFRAMES):
+
     with trend_columns[i]:
+
         try:
+
             candles = fetch_candles(
                 instrument_id,
                 frame
             )
 
-            candles = add_indicators(candles)
-            trend = get_trend(candles)
+            candles = add_indicators(
+                candles
+            )
+
+            candle_data[frame] = candles
+
+            trend = get_trend(
+                candles
+            )
 
             trend_values[frame] = trend
 
@@ -629,33 +1037,111 @@ for i, (label, frame) in enumerate(TIMEFRAMES):
             )
 
         except Exception as error:
+
             trend_values[frame] = "DATA NOT AVAILABLE"
-            st.error(f"{label}: {error}")
+
+            candle_data[frame] = pd.DataFrame()
+
+            st.error(
+                f"{label}: {error}"
+            )
 
 
-signal = get_market_direction(trend_values)
+# -----------------------------
+# TRADING SIGNAL
+# -----------------------------
+
+signal = get_market_direction(
+    trend_values
+)
 
 st.divider()
+
 st.subheader("MS AI Trading Signal")
 
+
 if signal == "BUY CE":
-    st.success("BUY CE – सभी टाइमफ्रेम Bullish हैं।")
+
+    st.success(
+        "BUY CE – 30m, 15m, 5m और 3m Bullish हैं। VWAP confirmation भी मिला है।"
+    )
 
 elif signal == "BUY PE":
-    st.error("BUY PE – सभी टाइमफ्रेम Bearish हैं।")
+
+    st.error(
+        "BUY PE – 30m, 15m, 5m और 3m Bearish हैं। VWAP confirmation भी मिला है।"
+    )
 
 else:
-    st.warning("WAIT – अभी सभी टाइमफ्रेम की दिशा एक नहीं है।")
 
+    st.warning(
+        "WAIT – अभी सभी टाइमफ्रेम की EMA और VWAP confirmation एक जैसी नहीं है।"
+    )
+
+
+# -----------------------------
+# TRADING CHARTS
+# -----------------------------
 
 st.divider()
+
+st.subheader("📊 MS AI TradingView Style Charts")
+
+st.caption(
+    "Candles | EMA 9 | EMA 20 | VWAP | Day High | Day Low"
+)
+
+chart_tabs = st.tabs([
+    "30 Minutes",
+    "15 Minutes",
+    "5 Minutes",
+    "3 Minutes"
+])
+
+chart_frames = [
+    "30m",
+    "15m",
+    "5m",
+    "3m"
+]
+
+for tab, frame in zip(
+    chart_tabs,
+    chart_frames
+):
+
+    with tab:
+
+        build_chart(
+            candle_data.get(
+                frame,
+                pd.DataFrame()
+            ),
+            frame,
+            signal
+        )
+
+
+# -----------------------------
+# OPTION CHAIN
+# -----------------------------
+
+st.divider()
+
 st.subheader("Option Chain")
 
 try:
-    expiries = fetch_option_expiries(instrument_id)
+
+    expiries = fetch_option_expiries(
+        instrument_id
+    )
 
     if not expiries:
-        st.warning("Expiry data उपलब्ध नहीं है।")
+
+        st.warning(
+            "Expiry data उपलब्ध नहीं है।"
+        )
+
         st.stop()
 
     expiry = st.selectbox(
@@ -668,24 +1154,37 @@ try:
         expiry
     )
 
-    chain_df = build_chain_table(chain)
+    chain_df = build_chain_table(
+        chain
+    )
 
     if chain_df.empty:
-        st.warning("Option Chain खाली है।")
+
+        st.warning(
+            "Option Chain खाली है।"
+        )
+
         st.stop()
 
-    pcr = calculate_pcr(chain_df)
-    oi_bias = calculate_oi_bias(chain_df)
+    pcr = calculate_pcr(
+        chain_df
+    )
+
+    oi_bias = calculate_oi_bias(
+        chain_df
+    )
 
     col1, col2 = st.columns(2)
 
     with col1:
+
         st.metric(
             "PCR",
             f"{pcr:.2f}" if pcr is not None else "N/A"
         )
 
     with col2:
+
         st.metric(
             "OI Bias",
             oi_bias
@@ -698,30 +1197,45 @@ try:
     )
 
 except Exception as error:
-    st.error(f"Option Chain Error: {error}")
+
+    st.error(
+        f"Option Chain Error: {error}"
+    )
+
     st.stop()
 
 
+# -----------------------------
+# ZERO HERO SCANNER
+# -----------------------------
+
 st.divider()
+
 st.subheader("Zero Hero OTM Scanner")
 
+
 if signal == "BUY CE":
+
     direction = "BULLISH"
 
 elif signal == "BUY PE":
+
     direction = "BEARISH"
 
 else:
+
     direction = "WAIT"
 
 
 if direction == "WAIT":
+
     st.warning(
         "Market direction clear नहीं है। "
         "Zero Hero scanner अभी कोई candidate नहीं दिखाएगा।"
     )
 
 else:
+
     candidates = zero_hero_scan(
         chain_df,
         spot_price,
@@ -729,9 +1243,13 @@ else:
     )
 
     if candidates.empty:
-        st.info("अभी कोई योग्य OTM candidate नहीं मिला।")
+
+        st.info(
+            "अभी कोई योग्य OTM candidate नहीं मिला।"
+        )
 
     else:
+
         st.dataframe(
             candidates,
             use_container_width=True,
@@ -755,31 +1273,52 @@ else:
         col1, col2, col3 = st.columns(3)
 
         with col1:
+
             st.metric(
                 "Stop Loss",
                 f"₹{best['Stop Loss']:.2f}"
             )
 
         with col2:
+
             st.metric(
                 "Target 1",
                 f"₹{best['Target 1']:.2f}"
             )
 
         with col3:
+
             st.metric(
                 "Target 2",
                 f"₹{best['Target 2']:.2f}"
             )
 
 
+# -----------------------------
+# FOOTER
+# -----------------------------
+
 st.divider()
 
+if market_open():
+
+    st.caption(
+        "Market Status: OPEN"
+    )
+
+else:
+
+    st.caption(
+        "Market Status: CLOSED"
+    )
+
+
 st.caption(
-    "MS AI केवल analysis और signals दिखाता है। "
-    "सभी ट्रेडिंग निर्णय और जोखिम आपकी जिम्मेदारी हैं।"
+    "MS AI अभी analysis और signals दिखाता है। "
+    "यह अपने आप live orders place नहीं करता।"
 )
 
 st.caption(
-    f"Last Refresh: {datetime.now(IST).strftime('%d-%m-%Y %I:%M:%S %p')}"
-) 
+    f"Last Refresh: "
+    f"{datetime.now(IST).strftime('%d-%m-%Y %I:%M:%S %p')}"
+    )
