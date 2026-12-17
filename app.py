@@ -475,25 +475,26 @@ def build_chart(data, frame, signal):
         )
 
     fig.update_layout(
-        title=f"{frame} Trading Chart",
-        xaxis_title="Time",
-        yaxis_title="Price",
-        height=550,
-        xaxis_rangeslider_visible=False,
-        hovermode="x unified",
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.02,
-            xanchor="left",
-            x=0
-        ),
-        margin=dict(
-            l=20,
-            r=20,
-            t=70,
-            b=20
-        )
+    title=f"{frame} Trading Chart",
+    uirevision=f"ms-ai-{frame}",    
+    xaxis_title="Time",
+    yaxis_title="Price",
+    height=550,
+    xaxis_rangeslider_visible=False,
+    hovermode="x unified",
+    legend=dict(
+        orientation="h",
+        yanchor="bottom",
+        y=1.02,
+        xanchor="left",
+        x=0
+    ),
+    margin=dict(
+        l=20,
+        r=20,
+        t=70,
+        b=20
+    )
     )
 
     st.plotly_chart(
