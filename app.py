@@ -484,7 +484,7 @@ def build_chart(data, frame, signal):
     height=550,
     xaxis_rangeslider_visible=False,
     hovermode="x unified",
-    dragmode="zoom",    
+    dragmode="pan",    
     legend=dict(
         orientation="h",
         yanchor="bottom",
@@ -500,15 +500,25 @@ def build_chart(data, frame, signal):
     )
     )
 
+    
     st.plotly_chart(
-    fig,
-    use_container_width=True,
-    config={
-        "scrollZoom": True,
-        "displayModeBar": True,
-        "doubleClick": "reset"
-    }
+        fig,
+        use_container_width=True,
+        config={
+            "scrollZoom": True,
+            "displayModeBar": True,
+            "modeBarButtonsToAdd": [
+                "zoom2d",
+                "pan2d",
+                "zoomIn2d",
+                "zoomOut2d",
+                "autoScale2d",
+                "resetScale2d"
+            ],
+            "doubleClick": "reset"
+        }
     )
+
 
 
 # -----------------------------
