@@ -505,32 +505,13 @@ def build_chart(data, frame, signal):
             )
         )
 
-    fig.update_layout(
-        title=f"{frame} Trading Chart",
-        height=550,
-        dragmode="pan",
-        hovermode="x unified",
-        xaxis_rangeslider_visible=False,
-        uirevision=f"ms-ai-{frame}",
-        margin=dict(l=10, r=10, t=45, b=10),
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.02,
-            xanchor="left",
-            x=0
-        )
-    )
-
-    fig.update_xaxes(
-        showgrid=True,
-        rangeslider_visible=False,
-
+    
 # =====================================================
 # TRADINGVIEW STYLE CHART - VWAP ONLY
 # =====================================================
 
 def build_chart(data, frame, signal):
+
     if data is None or data.empty:
         st.warning(
             f"{frame} का Candle Data उपलब्ध नहीं है।"
@@ -573,6 +554,7 @@ def build_chart(data, frame, signal):
     ]
 
     if not today_data.empty:
+
         day_high = today_data["high"].max()
         day_low = today_data["low"].min()
 
@@ -590,6 +572,7 @@ def build_chart(data, frame, signal):
 
     # MS AI Entry Signal
     if frame == "3m" and signal in ["BUY CE", "BUY PE"]:
+
         last = chart_data.iloc[-1]
 
         fig.add_trace(
@@ -604,6 +587,7 @@ def build_chart(data, frame, signal):
             )
         )
 
+    # Chart Layout
     fig.update_layout(
         title=f"{frame} Trading Chart",
         height=550,
@@ -621,18 +605,21 @@ def build_chart(data, frame, signal):
         )
     )
 
+    # X Axis
     fig.update_xaxes(
         showgrid=True,
         rangeslider_visible=False,
         fixedrange=False
     )
 
+    # Y Axis
     fig.update_yaxes(
         showgrid=True,
         fixedrange=False,
         side="right"
     )
 
+    # Display Chart
     st.plotly_chart(
         fig,
         use_container_width=True,
