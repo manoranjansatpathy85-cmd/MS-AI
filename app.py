@@ -172,45 +172,37 @@ def fetch_candles(
     if to_ms is None:
         to_ms = now_ms
 
-    # API request throttle
-    elapsed = time.time() - st.session_state.last_candle_request
+    elapsed = (
+        time.time() -
+        st.session_state.last_candle_request
+    )
 
     if elapsed < 0.55:
         time.sleep(0.55 - elapsed)
 
     st.session_state.last_candle_request = time.time()
 
-    response = st.session_state.api.get_candle_history(
-        instrument_id=int(instrument_id),
-        size=frame,
-        from_ms=int(from_ms),
-        to_ms=int(to_ms)
+    candles = st.session_state.api.get_candle_history(
+        int(instrument_id),
+        frame,
+        int(from_ms),
+        int(to_ms)
     )
 
-    data = extract_data(response)
-
-    if isinstance(data, dict):
-        data = data.get(
-            "candles",
-            data.get("data", [])
-        )
-
-    if not isinstance(data, list) or not data:
+    if not candles:
         return pd.DataFrame()
 
-    df = pd.DataFrame(data)
-
-    required = [
-        "timestamp",
-        "open",
-        "high",
-        "low",
-        "close",
-        "volume"
-    ]
-
-    if not all(col in df.columns for col in required):
-        return pd.DataFrame()
+    df = pd.DataFrame(
+        candles,
+        columns=[
+            "timestamp",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume"
+        ]
+    )
 
     for col in ["open", "high", "low", "close"]:
         df[col] = pd.to_numeric(
@@ -226,8 +218,7 @@ def fetch_candles(
     df["timestamp"] = pd.to_datetime(
         df["timestamp"],
         unit="ms",
-        utc=True,
-        errors="coerce"
+        utc=True
     ).dt.tz_convert(IST)
 
     df = df.dropna(
@@ -495,9 +486,13 @@ def build_chart(data, frame, signal):
 # =====================================================
 
 def fetch_option_expiries(instrument_id):
+
     response = st.session_state.api.get_option_expiries(
-        instrument_id=int(instrument_id)
+        underlying_id=int(instrument_id)
     )
+
+    return response.get("expiries", [])
+    
 
     data = extract_data(response)
 
@@ -522,13 +517,16 @@ def fetch_option_expiries(instrument_id):
     return result
 
 
+
 def fetch_option_chain(instrument_id, expiry):
+
     response = st.session_state.api.get_option_chain(
-        instrument_id=int(instrument_id),
+        underlying_id=int(instrument_id),
         expiry=expiry
     )
 
-    data = extract_data(response)
+    return response.get("strikes", [])
+
 
     if isinstance(data, dict):
         data = data.get(
@@ -562,87 +560,88 @@ def get_greek(leg, greek):
     return num(leg.get(greek))
 
 
+
 def build_chain_table(chain):
+
     rows = []
 
     for item in chain:
+
         if not isinstance(item, dict):
             continue
 
-        strike = num(
-            item.get("strike_price", item.get("strike"))
-        )
+        strike = num(item.get("strike"))
 
         if strike is None:
             continue
 
-        ce = item.get(
-            "CE",
-            item.get("call", item.get("call_option", {}))
-        )
+        ce = item.get("ce") or {}
+        pe = item.get("pe") or {}
 
-        pe = item.get(
-            "PE",
-            item.get("put", item.get("put_option", {}))
-        )
+        def leg_data(leg):
 
-        if not isinstance(ce, dict):
-            ce = {}
+            if not isinstance(leg, dict):
+                leg = {}
 
-        if not isinstance(pe, dict):
-            pe = {}
+            greeks = leg.get("greeks") or {}
 
-        ce_ltp = rupees(
-            leg_value(ce, "last_trade_price", "ltp", "last_price")
-        )
+            if not isinstance(greeks, dict):
+                greeks = {}
 
-        pe_ltp = rupees(
-            leg_value(pe, "last_trade_price", "ltp", "last_price")
-        )
+            oi = num(leg.get("open_interest"), 0)
+            prev_oi = num(
+                leg.get("prev_open_interest"),
+                oi
+            )
 
-        ce_oi = num(
-            leg_value(ce, "open_interest", "oi"), 0
-        )
+            return {
+                "LTP": rupees(
+                    leg.get("last_trade_price")
+                ),
+                "Volume": num(
+                    leg.get("volume_today"),
+                    0
+                ),
+                "OI": oi,
+                "OI Change": oi - prev_oi,
+                "IV": num(
+                    leg.get("implied_volatility")
+                ),
+                "Delta": num(greeks.get("delta")),
+                "Gamma": num(greeks.get("gamma")),
+                "Theta": num(greeks.get("theta")),
+                "Vega": num(greeks.get("vega"))
+            }
 
-        pe_oi = num(
-            leg_value(pe, "open_interest", "oi"), 0
-        )
-
-        ce_prev = num(
-            leg_value(ce, "prev_open_interest", "previous_open_interest"),
-            ce_oi
-        )
-
-        pe_prev = num(
-            leg_value(pe, "prev_open_interest", "previous_open_interest"),
-            pe_oi
-        )
+        ce_data = leg_data(ce)
+        pe_data = leg_data(pe)
 
         rows.append({
-            "Strike": strike / 100 if strike > 10000 else strike,
+            "Strike": strike / 100,
 
-            "CE LTP": ce_ltp,
-            "CE Volume": num(leg_value(ce, "volume"), 0),
-            "CE OI": ce_oi,
-            "CE OI Change": ce_oi - ce_prev,
-            "CE IV": num(leg_value(ce, "iv", "implied_volatility")),
-            "CE Delta": get_greek(ce, "delta"),
-            "CE Gamma": get_greek(ce, "gamma"),
-            "CE Theta": get_greek(ce, "theta"),
-            "CE Vega": get_greek(ce, "vega"),
+            "CE LTP": ce_data["LTP"],
+            "CE Volume": ce_data["Volume"],
+            "CE OI": ce_data["OI"],
+            "CE OI Change": ce_data["OI Change"],
+            "CE IV": ce_data["IV"],
+            "CE Delta": ce_data["Delta"],
+            "CE Gamma": ce_data["Gamma"],
+            "CE Theta": ce_data["Theta"],
+            "CE Vega": ce_data["Vega"],
 
-            "PE LTP": pe_ltp,
-            "PE Volume": num(leg_value(pe, "volume"), 0),
-            "PE OI": pe_oi,
-            "PE OI Change": pe_oi - pe_prev,
-            "PE IV": num(leg_value(pe, "iv", "implied_volatility")),
-            "PE Delta": get_greek(pe, "delta"),
-            "PE Gamma": get_greek(pe, "gamma"),
-            "PE Theta": get_greek(pe, "theta"),
-            "PE Vega": get_greek(pe, "vega"),
+            "PE LTP": pe_data["LTP"],
+            "PE Volume": pe_data["Volume"],
+            "PE OI": pe_data["OI"],
+            "PE OI Change": pe_data["OI Change"],
+            "PE IV": pe_data["IV"],
+            "PE Delta": pe_data["Delta"],
+            "PE Gamma": pe_data["Gamma"],
+            "PE Theta": pe_data["Theta"],
+            "PE Vega": pe_data["Vega"]
         })
 
     return pd.DataFrame(rows)
+
 
 
 def calculate_pcr(chain_df):
